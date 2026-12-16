@@ -1,0 +1,58 @@
+"""Offline integration test. Never invoke a real model."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+def test_native():
+    scripts = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        env=dict(HOME=tmp,PATH=tmp,LANG="C.UTF-8")
+        for name in ("codex","agy","opencode"):
+            path=root/name
+            path.write_text("#!"+sys.executable+"""
+import sys,os
+from pathlib import Path
+if sys.argv[1]=="models":
+    print("claude-opus-5-5-high" if sys.argv[0].endswith("agy") else "huawei/DeepSeek-V4-Pro")
+    sys.exit()
+assert os.environ["DEV_ORCHESTRATION_WORKER"]=="1"
+if sys.argv[0].endswith("codex"):
+    assert "read-only" in sys.argv and "受派" in sys.stdin.read()
+    Path(sys.argv[sys.argv.index("-o")+1]).write_text("report")
+elif sys.argv[0].endswith("agy"):
+    assert "claude-opus-5-5-high" in sys.argv
+    print("report")
+else:
+    assert "plan" in sys.argv
+    if os.getenv("FAIL"): sys.exit(4)
+    print("report")
+""")
+            path.chmod(0o700)
+        (root/".codex").mkdir()
+        (root/".codex/models_cache.json").write_text('{"models":[{"slug":"gpt-6.3-astra","visibility":"list"}]}')
+        def call(*args,fail=False):
+            r=subprocess.run([sys.executable,"-B",*args],cwd=tmp,env=env,text=True,capture_output=True)
+            assert bool(r.returncode)==fail,r.stderr
+            return r.stdout
+        ids=["claude-opus-5-5","gpt-6.3-astra","huawei/DeepSeek-V4-Pro"]
+        result=call(scripts/"plan.py","--assess",json.dumps([{m:[0,0]} for m in ids]),
+                    "参谋:design:high","分析:analysis:high","核查:review:medium")
+        assert all(x["mode"]=="native" for x in json.loads(result))
+        (root/"rows").write_text(result)
+        for n in range(3):
+            (root/str(n)).write_text('test\n{"write":[]}')
+        cmd=[scripts/"native.py","rows","0","1","2"]
+        assert "未启动" in call(*cmd)
+        assert call(*cmd,"--execute").count("returned")==3
+        env["FAIL"]="1"
+        assert "check" in call(*cmd,"--execute",fail=True)
+        env["DEV_ORCHESTRATION_WORKER"]="1"
+        call(*cmd,"--execute",fail=True)
+
+if __name__=="__main__":
+    test_native()
+    print("offline adapters OK")
