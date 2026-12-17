@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="828" viewBox="0 0 960 828" role="img" aria-labelledby="title desc">
+<title id="title">协作任务如何从需求走到验收</title>
+<desc id="desc">主控按需咨询参谋，把独立任务并行派发。汇总后由独立会话审查。发现缺陷退回执行，证据不足补证复审，通过后交给用户。</desc>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#536980"/></marker>
+  <marker id="back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#bc4736"/></marker>
+  <style>
+    text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;text-anchor:middle;font-size:19px;fill:#40546b}
+    .head{font-size:23px;font-weight:700;fill:#142e48}
+    .stage{font-weight:700;fill:#52687f;letter-spacing:1px}
+    .line{stroke:#536980;stroke-width:2.2;fill:none;stroke-linejoin:round}
+    .to{marker-end:url(#arrow)}
+    .return{stroke:#bc4736;stroke-width:2.3;stroke-linejoin:round;fill:none;marker-end:url(#back)}
+    .bad{fill:#a33425;font-weight:700}
+    .box{fill:white;stroke:#b7c8d9;stroke-width:1.5}
+  </style>
+</defs>
+<rect width="960" height="828" rx="20" fill="#f6f9fc"/>
+<g class="line">
+  <path class="to" d="M480 112V154"/>
+  <path marker-start="url(#arrow)" class="to" stroke-dasharray="6 4" d="M661 71H744"/>
+  <path d="M480 236V268H214V299M480 268H746V299"/>
+  <path class="to" d="M214 290V307"/><path class="to" d="M480 268V307"/><path class="to" d="M746 290V307"/>
+  <path d="M214 389V420H746V389"/>
+  <path class="to" d="M480 389V449"/>
+  <path class="to" d="M480 515V557"/>
+  <path class="to" d="M480 641V719"/>
+  <path class="to" d="M665 578H723"/>
+  <path class="to" d="M824 640V679H616V641"/>
+</g>
+<path class="return" d="M295 596H48V196H295"/>
+<path class="return" d="M48 344H96"/>
+<text x="148" y="77" class="stage">01　明确目标</text>
+<rect x="299" y="30" width="362" height="82" rx="14" fill="#163451"/>
+<text x="480" y="65" style="fill:white" class="head">你与主控确定验收标准</text>
+<text x="480" y="93" style="fill:#d6e8fa">明确用途、范围与交付形式</text>
+<rect x="745" y="30" width="184" height="82" rx="14" fill="#fff3d9" stroke="#d29b40"/>
+<text x="837" y="65" class="head">参谋 · 可选</text>
+<text x="837" y="93">独立评估取舍</text>
+<text x="702" y="56">按需</text>
+<rect x="295" y="155" width="370" height="81" rx="14" class="box"/>
+<text x="480" y="189" class="head">主控拆解任务</text>
+<text x="480" y="218">确定依赖、人数、分工与模型</text>
+<text x="152" y="173" class="bad">方案有误，重新拆解</text>
+<text x="127" y="254" class="stage">02　并行执行</text>
+<g fill="#e6f0ff" stroke="#80a9e1" stroke-width="1.5">
+<rect x="97" y="307" width="234" height="82" rx="14"/>
+<rect x="363" y="307" width="234" height="82" rx="14"/>
+<rect x="629" y="307" width="234" height="82" rx="14"/>
+</g>
+<text x="214" y="341" class="head">价格调研</text><text x="214" y="370">核对套餐与费用</text>
+<text x="480" y="341" class="head">功能对比</text><text x="480" y="370">验证关键使用场景</text>
+<text x="746" y="341" class="head">迁移评估</text><text x="746" y="370">检查导入导出限制</text>
+<text x="174" y="487" class="stage">03　汇总成果</text>
+<rect x="295" y="450" width="370" height="65" rx="14" class="box"/>
+<text x="480" y="490" class="head">主控汇总对比表与选型建议</text>
+<text x="171" y="576" class="bad">价格有误，退回核查</text>
+<rect x="295" y="558" width="370" height="83" rx="14" fill="#f0eaff" stroke="#ac93dd" stroke-width="1.5"/>
+<text x="480" y="592" class="head">独立审查</text><text x="480" y="621">逐项核对来源、数据与结论</text>
+<rect x="724" y="558" width="200" height="82" rx="14" class="box"/>
+<text x="824" y="592" class="head">证据不足</text><text x="824" y="621">补充材料后复审</text>
+<text x="518" y="688" style="fill:#126751;font-weight:bold">通过</text>
+<rect x="295" y="720" width="370" height="73" rx="14" fill="#dbf5eb" stroke="#66b59d" stroke-width="1.5"/>
+<text x="480" y="765" style="fill:#105740" class="head">由你验收最终建议</text>
+</svg>
