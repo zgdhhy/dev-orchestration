@@ -1,5 +1,6 @@
 ---
 name: dev-orchestration
+disable-model-invocation: true
 description: >-
   多智能体动态编排。仅在用户当次明确要求使用 dev-orchestration（或明确要求多智能体编排、四角色编排）时加载，不根据任务复杂度自动启用。
   根据任务难度、所需专长和依赖关系拆解需求，灵活决定参与的智能体数量、分工、模型和思考强度。
