@@ -1,5 +1,6 @@
 ---
 name: orca-cli
+disable-model-invocation: true
 description: >-
   Operate Orca-managed worktrees, folder contexts, terminals, repos, automations, worktree
   comments, and Orca's embedded browser through the `orca` CLI. Use when the user says

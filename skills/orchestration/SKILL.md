@@ -1,5 +1,6 @@
 ---
 name: orchestration
+disable-model-invocation: true
 description: >-
   Run work in separate Orca worker agents and get their results back. Use when
   the user invokes /orchestration, asks for Orca workers or supervision
