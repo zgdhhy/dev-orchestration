@@ -1,14 +1,14 @@
 # dev-orchestration
 
-让 Codex、OpenCode 或 Antigravity 按照同一套规则组织多智能体协作。你向当前 Agent 说明目标，它负责拆解任务、选择模型、协调执行和独立审查，最后把成果和验证结果交给你。
+让 Codex、OpenCode Antigravity 按照同一套规则组织多智能体协作。向当前 Agent 说明目标后，它负责拆解任务、选择模型、协调执行和独立审查，最后把成果和验证结果交给你。
 
 支持 **Orca 和独立 CLI**。可用于调研、写作、数据分析、设计、软件开发及混合任务。简单请求默认直接处理，无需每次启动团队。
 
-[让 Agent 安装](#让-agent-安装) · [使用示例](#使用示例) · [编排原理](#编排原理) · [手动安装](#手动安装) · [多设备同步](#多设备同步) · [故障排查](#故障排查) · [配置与恢复](#配置与恢复)
+[让 Agent 安装](#让-agent-安装) · [使用示例](#使用示例) · [编排原理](#编排原理) · [手动安装](#手动安装) · [故障排查](#故障排查) · [配置与恢复](#配置与恢复)
 
 ## 让 Agent 安装
 
-在新设备上打开能操作本机终端的 Agent，复制下面整段话。**只发仓库链接和安装要求即可，无需把密钥发给 Agent。**
+在新设备上打开能操作本机终端的 Agent，复制下面整段话。
 
 ```text
 请在这台设备上安装 https://github.com/zgdhhy/dev-orchestration
@@ -20,8 +20,6 @@
 安装后检查共享技能、客户端链接和触发规则，报告安装路径、版本及验证结果。
 仅做本地验证，不启动真实模型任务。
 ```
-
-仓库为私有。新设备需要有读取权限的 GitHub 登录或 SSH 密钥。安装器只配置编排技能和触发规则。各客户端、模型账号和 Orca 需按实际需要另行安装或登录。
 
 ### 第一次验证
 
@@ -66,7 +64,7 @@ flowchart TD
 
 **人数随任务变化。** 主控根据依赖、专业需求和写入冲突决定启动多少人。当前默认每批最多 4 名执行者，超出后分批。同一种客户端可承担多个任务。涉及重大取舍或不可逆变更时，先确认方案。
 
-**选模先看胜任能力，再看额度，最后看速度。** 同等条件下优先选择同系列新版。OpenCode 仅使用 Huawei 渠道。参谋按需启用，候选来自 Codex 的 GPT Astra 和 Antigravity 的 Claude Opus、Gemini Neon。多种旗舰都胜任时，优先听取与主控不同模型家族的意见。目录不提供实时余额，历史表现由主控记录和参考。
+**选模先看胜任能力，再看额度，最后看速度。** 同等条件下优先选择同系列新版。参谋按需启用，候选来自 Codex 的 GPT Astra 和 Antigravity 的 Claude Opus、Gemini Neon。多种旗舰都胜任时，优先听取与主控不同模型家族的意见。目录不提供实时余额，历史表现由主控记录和参考。
 
 **验收标准按交付物制定。** 调研核查来源与结论，分析复算关键指标，写作核对事实与受众，软件检查代码差异并实测。独立审查者不能参与该版本的产出。关键证据缺失时标为“未验证”。同一问题最多自动返修两轮，仍未解决时报告卡点。
 
@@ -112,8 +110,6 @@ py -3 -X utf8 sync.py apply
 py -3 -X utf8 sync.py status
 ```
 
-首次 status 只显示计划变化。最后一次应显示 **文件变化 0，新增链接 0**。这表示本地安装与仓库一致，不代表各模型已登录。
-
 ### 离线测试
 
 在 Linux 仓库根目录运行以下测试。它们使用临时目录和模拟 CLI，不调用真实模型。
@@ -125,54 +121,10 @@ python3 -B skills/dev-orchestration/scripts/test_native.py
 
 预期输出为 `isolated workflow OK` 和 `offline adapters OK`。目前已验证 Linux 安装和模拟执行。macOS、Windows 原生及 WSL 仍需在目标设备验证。
 
-## 多设备同步
-
-采用 **手动发布、按需拉取**。GitHub 保存版本，各设备保留自己的账号、项目、模型缓存、运行记录和备份。正在执行的任务不会跨设备迁移。
-
-### 在设备 B 获取设备 A 已发布的配置
-
-可以直接把这段话发给 Agent。
-
-> 请更新本机 dev-orchestration 到 zgdhhy/dev-orchestration 的最新 main 版本。先检查本地修改，遇到冲突不要覆盖。完成后报告版本和安装状态。
-
-也可在仓库根目录运行以下命令之一。
-
-| 系统 | 更新命令 |
-|---|---|
-| Linux、macOS、WSL | `python3 update.py` |
-| Windows PowerShell | `py -3 -X utf8 update.py` |
-
-更新工具要求当前位于干净的 main 分支，且没有未推送的本地提交。它先快进到远端版本，再执行安装。若安装阶段发现冲突，仓库可能已经更新，需在合并后重新执行 apply。离线 ZIP 可以安装，后续 Git 更新需要克隆仓库。
-
-### 在设备 A 发布修改
-
-开始编辑前先更新。根据你实际修改的位置选一个方向，避免把旧版覆盖到新版上。
-
-| 修改位置 | 操作 | 数据方向 |
-|---|---|---|
-| 仓库内的 skills/ 或 trigger.md | `python3 sync.py apply` | 仓库 → 当前设备 |
-| 已安装的 ~/.agents/skills/ | `python3 sync.py collect` | 当前设备 → 仓库 |
-| 只想看差异 | `python3 sync.py status` | 只读，不联网 |
-
-全局触发规则统一编辑 [trigger.md](trigger.md)。collect 只回收 [sync.py](sync.py) 清单中的技能文件。新增脚本时还需更新清单并显式加入 Git。
-
-```bash
-git status --short
-git diff
-git add -u -- skills/ trigger.md
-git diff --cached
-git commit -m "更新个人编排规则"
-git push origin main
-```
-
-提交前核对暂存内容，只发布通用配置。不要提交密钥、账号凭据、聊天记录或业务数据。其他设备再运行更新命令。
-
 ## 故障排查
 
 | 现象 | 处理办法 |
 |---|---|
-| Repository not found 或 403 | 确认当前账号有私有仓库权限。HTTPS 和 SSH 可使用不同身份，运行 git remote -v 核对连接方式。 |
-| Permission denied (publickey) | 用 ssh -T git@github.com 核对识别到的账号，或使用已授权的 HTTPS 凭据。 |
 | 已有独立技能目录或规则标记异常 | 先备份并比较已有文件。不要直接删除同名目录或覆盖其他全局规则。 |
 | 存在未同步的本机改动 | 比较仓库 skills/ 与 ~/.agents/skills/ 的对应文件，手动合并并让两份内容一致，再执行 apply。 |
 | 找不到模型或客户端 | 在启动主控的同一终端检查 PATH 和登录状态。独立模式读取 Codex 模型缓存、opencode models 和 agy models。 |
