@@ -14,7 +14,7 @@ home = Path.home().resolve()
 local = home / ".local/state/orca-workflow-sync"
 state = local / "baseline.json"
 clients = [".codex", ".config/opencode", ".gemini/config"]
-names = ["dev-orchestration", "orca-cli", "orchestration"]
+names = ["dev-orchestration"]
 paths = [Path(n)/"SKILL.md" for n in names]
 paths += [Path(names[0])/s for s in ("workflow.md","pool.json","scripts/plan.py",
     "scripts/ledger.py","scripts/native.py","scripts/test_native.py","scripts/test_ledger.py")]

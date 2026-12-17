@@ -145,7 +145,7 @@ python3 -B skills/dev-orchestration/scripts/test_native.py
 | 任务说明、审查证据和历史统计 | [运行手册](skills/dev-orchestration/workflow.md) · [本地记录工具](skills/dev-orchestration/scripts/ledger.py) |
 | 安装、回收和拉取 | [安装工具](sync.py) · [更新工具](update.py) |
 
-安装器将 dev-orchestration、orca-cli 和 orchestration 放在 `~/.agents/skills/`，并在下列三个目录中维护技能链接和 AGENTS.md 里的 orca-flow 标记区块。
+安装器将 dev-orchestration 放在 `~/.agents/skills/`，并在下列三个目录中维护技能链接和 AGENTS.md 里的 orca-flow 标记区块。orca-cli 和 orchestration 由 Orca 自带并随其版本更新，不在本仓库同步范围内。
 
 - Codex 使用 `~/.codex/`
 - OpenCode 使用 `~/.config/opencode/`
