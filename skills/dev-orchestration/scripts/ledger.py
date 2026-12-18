@@ -101,9 +101,6 @@ def main():
     CREATE TABLE IF NOT EXISTS results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,
         outcome TEXT,seconds REAL,repairs INTEGER,at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(run,task));
     """)
-    cols = {r["name"] for r in db.execute("PRAGMA table_info(results)")}
-    if "at" not in cols:
-        db.execute("ALTER TABLE results ADD COLUMN at TEXT")
     if action=="stats":
         return history(db)
     if action=="show":

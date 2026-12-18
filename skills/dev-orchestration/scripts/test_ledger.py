@@ -63,25 +63,6 @@ def test_flow():
         call("result",result,True)
         row=call("stats")[0]
         assert row["samples"]==1 and row["first_pass"]==0 and row["avg_repairs"]==1
-    # Verify legacy database without 'at' column migrates cleanly
-    import hashlib, sqlite3
-    with tempfile.TemporaryDirectory() as old_tmp:
-        key = hashlib.sha256(str(Path(old_tmp)).encode()).hexdigest()
-        db_dir = Path(old_tmp)/".local/state/orca-dev"/key
-        db_dir.mkdir(parents=True)
-        conn = sqlite3.connect(db_dir/"ledger.sqlite")
-        conn.execute("CREATE TABLE events(run TEXT,at TEXT DEFAULT CURRENT_TIMESTAMP,kind TEXT,payload TEXT)")
-        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER,PRIMARY KEY(run,task))")
-        conn.execute("INSERT INTO results VALUES('r0','t0','codex','m1','code','low','pass',5.0,0)")
-        conn.commit(); conn.close()
-        proc = subprocess.run([sys.executable, str(Path(__file__).resolve().with_name("ledger.py")), "stats"],
-                              cwd=old_tmp, env=dict(os.environ, HOME=old_tmp), text=True, capture_output=True)
-        assert proc.returncode == 0, proc.stderr
-        assert json.loads(proc.stdout)[0]["samples"] == 1
-        conn = sqlite3.connect(db_dir/"ledger.sqlite")
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(results)")}
-        conn.close()
-        assert "at" in cols
 
 
 if __name__=="__main__":
