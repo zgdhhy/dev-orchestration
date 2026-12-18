@@ -61,7 +61,7 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 ## 5. 配置本机 Agent 画像（推荐）
 
-不同设备的订阅套餐、额度宽裕度和使用习惯各不相同，仓库不内置个人偏好。为了让主控在多 Agent 选派时掌握各渠道的定位与额度差异，可在安装后询问用户各可用 Agent 的**额度宽裕度**、**擅长场景**与**使用备注**，写入本机 `~/.config/dev-orchestration/profiles.json`（不要提交到仓库）。未配置时仍可正常运行。
+不同设备的订阅套餐、额度宽裕度和使用习惯各不相同，仓库不内置个人偏好。为了让主控在多 Agent 选派时掌握各渠道的定位与额度差异，可在安装后询问用户各可用 Agent 的**额度宽裕度**、**当前状态**、**擅长场景**与**使用备注**，通过 `plan.py --update-profile` 写入本机 `~/.config/dev-orchestration/profiles.json`（不要提交到仓库）。未配置时仍可正常运行。
 
 示例结构（字段均为可选，按本机实际情况填写）：
 
@@ -69,23 +69,26 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 {
   "opencode": {
     "quota": "充裕",
+    "status": "可用",
     "strengths": ["常规开发", "资料调研", "批量子任务"],
     "notes": "使用 Huawei 渠道，适合承接可胜任的常规任务"
   },
   "codex": {
     "quota": "中等",
+    "status": "可用",
     "strengths": ["后端开发", "复杂调试与重构"],
     "notes": "支持多档推理强度"
   },
   "antigravity": {
     "quota": "中等",
+    "status": "可用",
     "strengths": ["架构推演", "前端与交互", "跨视角审查"],
     "notes": "含多模型家族，适合参谋与独立审查"
   }
 }
 ```
 
-`plan.py --list` 会自动读取此文件，并连同当前工作区的本地历史实绩一并呈现给主控，脚本不会据此强制打分或拦截选择。
+后续使用中画像支持动态演进：`plan.py --list` 会自动聚合跨工作区的真实任务实绩（`observed`）；当额度、可用状态或使用偏好变化时，主控也会通过 `plan.py --update-profile` 增量更新此文件并刷新 `updated_at` 时间戳，无需手动维护 JSON。脚本不会据此强制打分或拦截选择。
 
 ## 6. 扩展执行者
 

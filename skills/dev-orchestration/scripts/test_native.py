@@ -49,15 +49,20 @@ else:
             "antigravity":{"models":1},"codex":{"models":1},"opencode":{"models":1}
         }
         assert not (root/".local/state/orca-dev").exists()
-        prof=root/".config/dev-orchestration/profiles.json"
-        prof.parent.mkdir(parents=True,exist_ok=True)
-        prof.write_text(json.dumps({
-            "opencode":{"quota":"充裕","strengths":["调研","常规任务"],"notes":"Huawei 渠道"},
+        upd=json.loads(call(scripts/"plan.py","--update-profile",json.dumps({
+            "opencode":{"quota":"充裕","status":"可用","strengths":["调研","常规任务"],"notes":"Huawei 渠道"},
             "codex":{"quota":"中等","strengths":["后端开发"]}
-        },ensure_ascii=False))
+        },ensure_ascii=False)))
+        assert upd["opencode"]["quota"]=="充裕" and "updated_at" in upd["opencode"]
+        upd2=json.loads(call(scripts/"plan.py","--update-profile",json.dumps({
+            "codex":{"status":"临时限流","notes":"稍后复核"}
+        },ensure_ascii=False)))
+        assert upd2["codex"]["quota"]=="中等" and upd2["codex"]["strengths"]==["后端开发"] and upd2["codex"]["status"]=="临时限流"
+        call(scripts/"plan.py","--update-profile",json.dumps({"codex":{"bad":1}}),fail=True)
         listed_prof=json.loads(call(scripts/"plan.py","--list"))
         assert listed_prof["agents"]["opencode"]["profile"]["quota"]=="充裕"
         assert listed_prof["agents"]["codex"]["profile"]["strengths"]==["后端开发"]
+        assert listed_prof["agents"]["codex"]["profile"]["status"]=="临时限流"
         assert "profile" not in listed_prof["agents"]["antigravity"]
         import hashlib, sqlite3
         db_dir=root/".local/state/orca-dev"/hashlib.sha256(str(root).encode()).hexdigest()
@@ -66,10 +71,17 @@ else:
         conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER)")
         conn.execute("INSERT INTO results VALUES('r1','t1','opencode','huawei/DeepSeek-V4-Pro','research','low','pass',12.5,0)")
         conn.commit(); conn.close()
+        other_db=root/".local/state/orca-dev"/"other-workspace"
+        other_db.mkdir(parents=True)
+        conn=sqlite3.connect(other_db/"ledger.sqlite")
+        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER)")
+        conn.execute("INSERT INTO results VALUES('r2','t1','opencode','huawei/DeepSeek-V4-Pro','research','medium','pass',20.0,1)")
+        conn.commit(); conn.close()
         listed_hist=json.loads(call(scripts/"plan.py","--list"))
         oc_row=[m for m in listed_hist["models"] if m["agent"]=="opencode"][0]
         assert oc_row["history"][0]["samples"]==1 and oc_row["history"][0]["first_pass"]==1.0
         assert all("history" not in m for m in listed_hist["models"] if m["agent"]!="opencode")
+        assert listed_hist["agents"]["opencode"]["observed"]["research"]=={"samples":2,"first_pass":0.5,"avg_repairs":0.5}
         for invalid in [dict(items[0],effort="low"),dict(items[1],model="missing"),
                         dict(items[2],domain="design"),dict(items[2],effort="high")]:
             assign([invalid],fail=True)
