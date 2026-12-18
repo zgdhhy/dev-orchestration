@@ -141,8 +141,8 @@ if __name__ == "__main__":
             sole = next(iter(used_agents))
             others = ", ".join(a for a in all_agents if a != sole)
             print(
-                f"提示：当前批次 {len(rows)} 项任务均指派给了 {sole}，但目录中还有其他可用 Agent（{others}）。"
-                "请确认已按胜任/额度/速度对比全部渠道，并在分工说明中写明未选用其他 Agent 的原因。",
+                f"提示：当前批次 {len(rows)} 项任务均指派给了 {sole}，目录中还有其他可用 Agent（{others}）。"
+                "主控所属或擅长该任务的 Agent 可以继续使用，但请确认是否适合与其他可用 Agent 搭配分摊，并在分工说明中简述原因。",
                 file=sys.stderr,
             )
     print(json.dumps(rows, ensure_ascii=False, indent=2))
