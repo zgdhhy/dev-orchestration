@@ -39,8 +39,18 @@ else:
             assert bool(r.returncode)==fail,r.stderr
             return r.stdout
         ids=["claude-opus-5-5","gpt-6.3-astra","huawei/DeepSeek-V4-Pro"]
-        result=call(scripts/"plan.py","--assess",json.dumps([{m:[0,0]} for m in ids]),
-                    "参谋:design:high","分析:analysis:high","核查:review:medium")
+        def assign(items, fail=False):
+            return call(scripts/"plan.py","--assign",json.dumps(items),fail=fail)
+        items=[dict(role=r,domain=d,agent=a,model=m,effort=e,difficulty="medium")
+               for r,d,a,m,e in zip(["参谋","分析","核查"],["design","analysis","review"],
+                                    ["antigravity","codex","opencode"],ids,["high",None,None])]
+        assert len(json.loads(call(scripts/"plan.py","--list"))["models"])==3
+        for invalid in [dict(items[0],effort="low"),dict(items[1],model="missing"),
+                        dict(items[2],domain="design"),dict(items[2],effort="high")]:
+            assign([invalid],fail=True)
+        assign(items*2,fail=True)
+        result=assign(items)
+        assert json.loads(result)[0]["args"][-1]=="high"
         assert all(x["mode"]=="native" for x in json.loads(result))
         (root/"rows").write_text(result)
         for n in range(3):

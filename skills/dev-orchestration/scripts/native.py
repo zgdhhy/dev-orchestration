@@ -110,8 +110,8 @@ def main():
     for row,packet in zip(rows,args.packets):
         if row.get("mode")!="native" or row["batch"]!=1:
             p.error("仅接收独立模式单批计划")
-        if args.execute and row["difficulty"] in ("high","xhigh") and not row["assessed"]:
-            p.error("困难任务须先评估")
+        if args.execute and row.get("explicit") is not True:
+            p.error("请用 --assign 重新校验主控指派")
         jobs.append((row,packet))
     from ledger import directory
     batch=Path(tempfile.mkdtemp(dir=directory(),prefix="batch-"))

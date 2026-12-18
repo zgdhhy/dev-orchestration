@@ -1,28 +1,13 @@
-"""Orca dispatch planner. Each input describes one independent assignment."""
+"""Discover models and validate explicit assignments without ranking."""
 import argparse
 import hashlib
 import tempfile
-import re
 import json
 from pathlib import Path
 import subprocess
 import sys
 
 LEVELS = ["low", "medium", "high", "xhigh"]
-
-
-def series(mid):
-    name = mid.lower()
-    opus = re.fullmatch(r"claude-opus-(\d+)(?:[-.](\d+))?", name)
-    if opus:
-        return "claude-opus", ((int(opus[1]), int(opus[2] or 0)), 0)
-    if re.search(r'(preview|experimental|beta|alpha|orchestrator|/model-)', name):
-        return None, ()
-    match = re.fullmatch(r'(.+?)(\d+(?:\.\d+)*)(-[a-z]+(?:-[a-z]+)*)?(?:-(\d{4}|\d{8}))?', name)
-    if not match:
-        return None, ()
-    prefix, version, suffix, build = match.groups()
-    return prefix.rstrip('-') + (suffix or ''), (tuple(map(int, version.split('.'))), int(build or 0))
 
 
 def catalog(cli, pool):
@@ -70,85 +55,54 @@ def snapshot(cli, pool, run, refresh=False):
     return data
 
 
-def plan(tasks, config, available, preferred=None, assess=None, lead=None):
-    if not available:
-        raise ValueError("授权池内没有可查询的模型，请检查 Orca 或模型配置")
-    if isinstance(assess, list):
-        if len(assess) != len(tasks) or any(x is not None and not isinstance(x, dict) for x in assess):
-            raise ValueError("评估列表须与任务一一对应")
-        rows = []
-        for i, (task, item) in enumerate(zip(tasks, assess)):
-            row = plan([task], config, available, preferred, item, lead)[0]
-            row["batch"] = 1 + i // config["parallel"]
-            rows.append(row)
-        return rows
-    if assess is not None:
-        if preferred or len(tasks) != 1 or not isinstance(assess, dict) or not assess:
-            raise ValueError("每次只能评估一个任务，需提供胜任者且不能同时指定偏好")
-        for pair in assess.values():
-            if not isinstance(pair, list) or len(pair)!=2 or any(type(x)!=int or x<0 for x in pair):
-                raise ValueError("需要两个非负整数表示额度压力和耗时")
-    result = []
-    for i, task in enumerate(tasks):
-        role, domain, level = task.split(":")
-        advisor = domain == "design" or "参谋" in role
-        if advisor:
-            domain = "design"
-            level = "xhigh" if level == "xhigh" else "high"
-        order = config["routes"].get(domain, config["routes"]["general"])[level]
-        eligible = available
-        if advisor:
-            newest = {}
-            for key in available:
-                family, version = series(key[1])
-                if config["advisor"].get(family) == key[0]:
-                    if family not in newest or version > newest[family][0]:
-                        newest[family] = (version, key)
-            eligible = [key for _, key in newest.values()]
-            if not eligible:
-                raise ValueError("无可用旗舰参谋，禁止降级")
-        candidates = [key for key in eligible if not preferred or key[1] == preferred]
-        if assess is not None:
-            candidates = [k for k in candidates if k[1] in assess]
-            if not candidates:
-                raise ValueError("已评估的胜任者均不可用")
-        elif not preferred:
-            candidates = [k for k in candidates if series(k[1])[0] in order]
-        if not preferred and not candidates:
-            raise ValueError("无匹配候选，请使用 --assess 评估")
-        if not candidates:
-            raise ValueError("指定型号不在当前授权目录中")
-        if advisor and lead:
-            other = [k for k in candidates if k[1].split("-")[0] != lead]
-            candidates = other or candidates
-        rank = LEVELS.index(level)
-        def score(key):
-            family, version = series(key[1])
-            quota, duration = assess[key[1]] if assess is not None else (int(key[0] != "opencode"), 0) if level in ("low", "medium") else (0, 0)
-            return (-quota, -duration, -order.index(family) if family in order else -len(order), version)
-        agent, mid = max(candidates, key=score)
-        model = available[agent, mid]
+def efforts(agent, model):
+    if agent == "opencode":
+        return []
+    return [e["value"] for e in model.get("efforts", []) if e.get("value")]
+
+
+def plan(tasks, config, available, mode):
+    if not isinstance(tasks, list) or not 1 <= len(tasks) <= config["parallel"]:
+        raise ValueError("请提交一个非空批次，数量不得超过并发上限")
+    rows = []
+    fields = {"role", "domain", "difficulty", "agent", "model", "effort"}
+    for i, task in enumerate(tasks, 1):
+        if not isinstance(task, dict) or set(task) != fields or not all(
+            isinstance(task[k], str) and task[k].strip() for k in fields - {"effort"}
+        ):
+            raise ValueError(f"第 {i} 项需要 role/domain/difficulty/agent/model/effort 六个字段")
+        agent, mid, effort = task["agent"], task["model"], task["effort"]
+        if task["difficulty"] not in LEVELS:
+            raise ValueError(f"第 {i} 项难度无效")
+        if (agent, mid) not in available or agent not in config["pool"] or not mid.startswith(config["pool"][agent]):
+            raise ValueError(f"第 {i} 项渠道或型号不可用，请主控重选")
+        if "参谋" in task["role"] and task["domain"] != "design":
+            raise ValueError("参谋须声明 design")
+        if task["domain"] == "design" and agent not in ("codex", "antigravity"):
+            raise ValueError("参谋只允许 Codex 或 Antigravity")
+        choices = efforts(agent, available[agent, mid])
+        if (choices and effort not in choices) or (not choices and effort is not None):
+            raise ValueError(f"第 {i} 项档位不可用，请主控明确选择 {choices or [None]}")
+        if mode == "native" and agent == "antigravity" and not choices:
+            raise ValueError("独立 agy 需要明确档位")
         flags = ["--agent", agent, "--model", mid]
-        choices = [e["value"] for e in model.get("efforts", []) if e["value"] in LEVELS]
-        if agent != "opencode" and choices:
-            effort = min(choices, key=lambda e: abs(LEVELS.index(e)-rank))
+        if effort is not None:
             flags.extend(["--effort", effort])
-        result.append(dict(role=role, domain=domain, assessed=assess is not None, batch=1+i//config["parallel"], args=flags, difficulty=level,
-                           fallback=not preferred and series(mid)[0] != order[0], existing_workspace_only=agent=="opencode"))
-    return result
+        rows.append(dict(role=task["role"], domain=task["domain"], difficulty=task["difficulty"],
+                         batch=1, mode=mode, args=flags, explicit=True,
+                         existing_workspace_only=mode == "orca" and agent == "opencode"))
+    return rows
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", help="本次编排唯一 ID")
     parser.add_argument("--refresh", action="store_true")
-    parser.add_argument("--lead", choices=["gpt","gemini","claude","other"], help="主控模型家族")
     parser.add_argument("--cli")
     parser.add_argument("--mode", choices=["auto","native","orca"],default="auto")
-    parser.add_argument("--assess", type=json.loads, help="胜任模型 ID 到 [额度压力,耗时] 等级的映射")
-    parser.add_argument("--prefer", help="经任务评估指定的授权模型 ID")
-    parser.add_argument("--exclude", action="append", default=[], choices=["codex","antigravity","opencode"])
-    parser.add_argument("tasks", nargs="+", help="专业角色:方向:推理强度")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--list", action="store_true", help="列出授权目录和可传档位")
+    action.add_argument("--assign", type=json.loads, help="主控明确指定的单批 JSON 数组")
     args = parser.parse_args()
     config = json.loads(Path(__file__).resolve().parents[1].joinpath("pool.json").read_text())
     from native import detect
@@ -159,10 +113,16 @@ if __name__ == "__main__":
     if args.mode=="orca" and cli=="native":
         parser.error("没有可用的 Orca 会话")
     data = snapshot(cli, config["pool"], args.run, args.refresh)
-    available = {k:v for k,v in data.items() if k[0] not in args.exclude}
-    rows=plan(args.tasks, config, available, args.prefer, args.assess, args.lead)
-    for row in rows:
-        row["mode"]="native" if cli=="native" else "orca"
-        if cli=="native":
-            row["existing_workspace_only"]=False
-    print(json.dumps(rows,ensure_ascii=False,indent=2))
+    mode = "native" if cli == "native" else "orca"
+    if not data:
+        parser.error("授权池内没有可查询的模型，请检查客户端和目录")
+    if args.list:
+        rows = dict(mode=mode, parallel=config["parallel"], models=[
+            dict(agent=a, model=m, efforts=efforts(a, info), description=info.get("description", ""))
+            for (a, m), info in data.items()])
+    else:
+        try:
+            rows = plan(args.assign, config, data, mode)
+        except ValueError as error:
+            parser.error(str(error))
+    print(json.dumps(rows, ensure_ascii=False, indent=2))
