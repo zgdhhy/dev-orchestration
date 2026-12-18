@@ -1,9 +1,0 @@
-{
-  "parallel": 4,
-  "pool": {
-    "opencode": "huawei/",
-    "codex": "",
-    "claude": "",
-    "antigravity": ""
-  }
-}
