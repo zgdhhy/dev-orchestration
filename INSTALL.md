@@ -88,7 +88,9 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 }
 ```
 
-后续使用中画像支持动态演进：`plan.py --list` 会自动聚合跨工作区的真实任务实绩（`observed`）；当额度、可用状态或使用偏好变化时，主控也会通过 `plan.py --update-profile` 增量更新此文件并刷新 `updated_at` 时间戳，无需手动维护 JSON。脚本不会据此强制打分或拦截选择。
+后续使用中画像支持动态演进：`plan.py --list` 会自动聚合跨工作区的 Agent 级与模型级真实任务实绩（`observed`，含近期 30 天表现 `recent_30d`）；需要排查环境时可运行非计费的 `python3 -B skills/dev-orchestration/scripts/plan.py --check`。当额度、可用状态或使用偏好变化时，主控也会通过 `plan.py --update-profile`（带文件锁，支持并发）增量更新此文件并刷新 `updated_at` 时间戳，无需手动维护 JSON。换机或重装时直接备份/复制 `~/.config/dev-orchestration/profiles.json` 即可，删除该文件即可重置为冷启动状态。
+
+若某个敏感项目需要限制允许发送任务的渠道，可在该项目根目录放置 `.dev-orchestration.json`（仅允许 `allow_agents` 和 `deny_agents` 两个白/黑名单数组，不包含任何可执行路径或命令）。
 
 ## 6. 扩展执行者
 

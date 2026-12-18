@@ -65,23 +65,41 @@ else:
         assert listed_prof["agents"]["codex"]["profile"]["status"]=="临时限流"
         assert "profile" not in listed_prof["agents"]["antigravity"]
         import hashlib, sqlite3
+        from datetime import datetime
         db_dir=root/".local/state/orca-dev"/hashlib.sha256(str(root).encode()).hexdigest()
         db_dir.mkdir(parents=True)
         conn=sqlite3.connect(db_dir/"ledger.sqlite")
-        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER)")
-        conn.execute("INSERT INTO results VALUES('r1','t1','opencode','huawei/DeepSeek-V4-Pro','research','low','pass',12.5,0)")
+        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER,at TEXT)")
+        now_ts=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute("INSERT INTO results VALUES('r1','t1','opencode','huawei/DeepSeek-V4-Pro','research','low','pass',12.5,0,?)",(now_ts,))
         conn.commit(); conn.close()
         other_db=root/".local/state/orca-dev"/"other-workspace"
         other_db.mkdir(parents=True)
         conn=sqlite3.connect(other_db/"ledger.sqlite")
-        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER)")
-        conn.execute("INSERT INTO results VALUES('r2','t1','opencode','huawei/DeepSeek-V4-Pro','research','medium','pass',20.0,1)")
+        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER,at TEXT)")
+        conn.execute("INSERT INTO results VALUES('r2','t1','opencode','huawei/DeepSeek-V4-Pro','research','medium','pass',20.0,1,'2020-01-01 00:00:00')")
         conn.commit(); conn.close()
         listed_hist=json.loads(call(scripts/"plan.py","--list"))
         oc_row=[m for m in listed_hist["models"] if m["agent"]=="opencode"][0]
         assert oc_row["history"][0]["samples"]==1 and oc_row["history"][0]["first_pass"]==1.0
+        assert oc_row["observed"]["research"]["samples"]==2 and oc_row["observed"]["research"]["recent_30d"]["samples"]==1
         assert all("history" not in m for m in listed_hist["models"] if m["agent"]!="opencode")
-        assert listed_hist["agents"]["opencode"]["observed"]["research"]=={"samples":2,"first_pass":0.5,"avg_repairs":0.5}
+        oc_obs=listed_hist["agents"]["opencode"]["observed"]["research"]
+        assert oc_obs["samples"]==2 and oc_obs["first_pass"]==0.5 and oc_obs["recent_30d"]["first_pass"]==1.0
+        checked=json.loads(call(scripts/"plan.py","--check"))
+        assert checked["agents"]["opencode"]["cli_found"] and checked["agents"]["opencode"]["models_visible"]==1
+        assert checked["agents"]["codex"]["profile_status"]=="临时限流"
+        # Project-level channel policy
+        policy_file=root/".dev-orchestration.json"
+        policy_file.write_text(json.dumps({"bad":[]}))
+        call(scripts/"plan.py","--list",fail=True)
+        policy_file.write_text(json.dumps({"deny_agents":["opencode"]}))
+        pol_list=json.loads(call(scripts/"plan.py","--list"))
+        assert "opencode" not in pol_list["agents"] and pol_list["policy"]=={"deny_agents":["opencode"]}
+        assign([items[2]],fail=True)
+        pol_chk=json.loads(call(scripts/"plan.py","--check"))
+        assert pol_chk["agents"]["opencode"]["allowed_by_project"] is False
+        policy_file.unlink()
         for invalid in [dict(items[0],effort="low"),dict(items[1],model="missing"),
                         dict(items[2],domain="design"),dict(items[2],effort="high")]:
             assign([invalid],fail=True)
@@ -97,7 +115,15 @@ else:
             (root/str(n)).write_text('test\n{"write":[]}')
         cmd=[scripts/"native.py","rows","0","1","2"]
         assert "未启动" in call(*cmd)
-        assert call(*cmd,"--execute").count("returned")==3
+        exec_out=call(*cmd,"--execute")
+        assert exec_out.count("returned")==3 and "seconds:" in exec_out
+        batch_dir=Path(exec_out.splitlines()[0])
+        assert all(float((batch_dir/str(i)/"seconds").read_text())>0 for i in range(3))
+        # Guard against oversized argv prompt for opencode
+        (root/"rows").write_text(assign([items[2]]))
+        (root/"big").write_text("test\n"+json.dumps({"write":[],"pad":"x"*35000}))
+        call(scripts/"native.py","rows","big",fail=True)
+        (root/"rows").write_text(result)
         env["FAIL"]="1"
         assert "check" in call(*cmd,"--execute",fail=True)
         env.pop("FAIL")
@@ -130,6 +156,8 @@ else:
         call(*cmd[:-2],"--execute",fail=True)
         env["DEV_ORCHESTRATION_WORKER"]="1"
         call(*cmd,"--execute",fail=True)
+        call(scripts/"plan.py","--update-profile",json.dumps({"codex":{"quota":"低"}}),fail=True)
+        call(scripts/"plan.py","--check",fail=True)
 
 if __name__=="__main__":
     test_native()

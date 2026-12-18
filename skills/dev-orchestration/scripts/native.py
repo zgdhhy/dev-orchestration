@@ -9,8 +9,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 BINS = {"codex":"codex","antigravity":"agy","claude":"claude","opencode":"opencode"}
+MAX_ARGV_PROMPT = 32768
 
 
 def detect(cli=None):
@@ -139,8 +141,12 @@ def command(row, packet, folder):
             cmd += ["-c","model_reasoning_effort="+json.dumps(effort)]
         return cmd+["-"],prompt
     if agent=="opencode" and mid.startswith("huawei/"):
+        if len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT:
+            raise ValueError("opencode 提示词超过 32KB，请精简上下文或改用文件引用")
         return ["opencode","run","--agent","plan" if readonly else "build","-m",mid,prompt],None
     if agent=="antigravity" and effort:
+        if len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT:
+            raise ValueError("antigravity 提示词超过 32KB，请精简上下文或改用文件引用")
         cmd = ["agy","--disable-slash-commands","--model",mid+"-"+effort]
         if readonly:
             cmd += ["--mode","plan"]
@@ -182,6 +188,7 @@ def main():
         return
     def run(job):
         cmd,stdin,folder,agent=job
+        started=time.monotonic()
         with (folder/"stdout.txt").open("w") as out, (folder/"stderr.txt").open("w") as err:
             try:
                 if os.name == "nt":
@@ -195,11 +202,16 @@ def main():
                 state="returned" if not r.returncode and answer.exists() and answer.read_text().strip() else "check"
             except (OSError,subprocess.TimeoutExpired) as exc:
                 state=type(exc).__name__
+        elapsed=round(max(0.1, time.monotonic()-started), 1)
         (folder/"status").write_text(state)
-        return state
+        (folder/"seconds").write_text(str(elapsed))
+        return state, elapsed
     with ThreadPoolExecutor(len(jobs)) as ex:
-        states=list(ex.map(run,prepared))
+        results=list(ex.map(run,prepared))
+    states=[s for s,_ in results]
+    durations=[d for _,d in results]
     print(states)
+    print("seconds:", durations)
     if set(states)!={"returned"}:
         sys.exit(1)
 

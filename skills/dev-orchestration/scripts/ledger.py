@@ -99,8 +99,11 @@ def main():
     db.executescript("""
     CREATE TABLE IF NOT EXISTS events(run TEXT,at TEXT DEFAULT CURRENT_TIMESTAMP,kind TEXT,payload TEXT);
     CREATE TABLE IF NOT EXISTS results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,
-        outcome TEXT,seconds REAL,repairs INTEGER,PRIMARY KEY(run,task));
+        outcome TEXT,seconds REAL,repairs INTEGER,at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(run,task));
     """)
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(results)")}
+    if "at" not in cols:
+        db.execute("ALTER TABLE results ADD COLUMN at TEXT")
     if action=="stats":
         return history(db)
     if action=="show":
@@ -136,7 +139,17 @@ def main():
             require(all(nonempty(data[k]) for k in fields[:5]) and data["outcome"] in ("pass","fail")
                     and type(data["repairs"]) is int and data["repairs"]>=0
                     and (data["seconds"] is None or data["seconds"]>0), "记录无效")
-            db.execute("INSERT INTO results VALUES(?,?,?,?,?,?,?,?,?)",(run,*(data[k] for k in fields)))
+            db.execute(
+                "INSERT INTO results(run,task,agent,model,domain,level,outcome,seconds,repairs) VALUES(?,?,?,?,?,?,?,?,?)",
+                (run, *(data[k] for k in fields)),
+            )
+            agg = db.execute("""
+                SELECT count(*) AS samples,
+                round(avg(outcome='pass' AND repairs=0),3) AS first_pass,
+                round(avg(seconds),1) AS avg_seconds,round(avg(repairs),2) AS avg_repairs
+                FROM results WHERE agent=? AND model=? AND domain=?""",
+                (data["agent"], data["model"], data["domain"])).fetchone()
+            data["summary"] = dict(agg)
         db.execute("INSERT INTO events(run,kind,payload) VALUES(?,?,?)",(run,action,json.dumps(data,ensure_ascii=False)))
     return data
 
