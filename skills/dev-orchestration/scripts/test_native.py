@@ -34,22 +34,26 @@ else:
             path.chmod(0o700)
         (root/".codex").mkdir()
         (root/".codex/models_cache.json").write_text('{"models":[{"slug":"gpt-6.3-astra","visibility":"list"}]}')
-        def call(*args,fail=False):
+        def call(*args,fail=False,with_err=False):
             r=subprocess.run([sys.executable,"-B",*args],cwd=tmp,env=env,text=True,capture_output=True)
             assert bool(r.returncode)==fail,r.stderr
-            return r.stdout
+            return (r.stdout,r.stderr) if with_err else r.stdout
         ids=["claude-opus-5-5","gpt-6.3-astra","huawei/DeepSeek-V4-Pro"]
-        def assign(items, fail=False):
-            return call(scripts/"plan.py","--assign",json.dumps(items),fail=fail)
+        def assign(items, fail=False, with_err=False):
+            return call(scripts/"plan.py","--assign",json.dumps(items),fail=fail,with_err=with_err)
         items=[dict(role=r,domain=d,agent=a,model=m,effort=e,difficulty="medium")
                for r,d,a,m,e in zip(["参谋","分析","核查"],["design","analysis","review"],
                                     ["antigravity","codex","opencode"],ids,["high",None,None])]
-        assert len(json.loads(call(scripts/"plan.py","--list"))["models"])==3
+        listed=json.loads(call(scripts/"plan.py","--list"))
+        assert len(listed["models"])==3 and listed["agents"]=={"antigravity":1,"codex":1,"opencode":1}
         for invalid in [dict(items[0],effort="low"),dict(items[1],model="missing"),
                         dict(items[2],domain="design"),dict(items[2],effort="high")]:
             assign([invalid],fail=True)
         assign(items*2,fail=True)
-        result=assign(items)
+        result,err=assign(items,with_err=True)
+        assert "均指派给了" not in err
+        single_out,single_err=assign([items[1],dict(items[1],role="分析2")],with_err=True)
+        assert len(json.loads(single_out))==2 and "均指派给了 codex" in single_err and "antigravity" in single_err
         assert json.loads(result)[0]["args"][-1]=="high"
         assert all(x["mode"]=="native" for x in json.loads(result))
         (root/"rows").write_text(result)

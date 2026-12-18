@@ -18,7 +18,7 @@
 
 每次派发前后、收到回报、集成、复审和等待前执行 checkpoint。示例
 ```json
-{"stage":"开发中","next":"等待 api 回报","orca_run":"实际编号","workers":[{"task":"实际 Task ID","dispatch":"实际 Dispatch ID","agent":"codex","model":"实际型号","workspace":"路径","state":"running","repairs":0}]}
+{"stage":"开发中","next":"等待 api 回报","orca_run":"实际编号","workers":[{"task":"实际 Task ID","dispatch":"实际 Dispatch ID","agent":"实际Agent","model":"实际型号","workspace":"路径","state":"running","repairs":0}]}
 ```
 保留当前全量映射、契约版本、工作树、基线、已完成项和待解决问题。恢复先 show。以下 Orca 专用步骤在独立模式跳过。Orca 模式再按当前版本 orchestration 指南核对 run-current、worker-list 和 worker-show，以实际状态为准。无响应不等于失败。按回执 next 和回调处理，禁止反复轮询。未知状态先查明，禁止重复派发。服务中断或额度不足时保留部分改动，核实最新尝试已结束，按 references/recovery-and-cleanup.md 处理，原因消除后才按协议恢复。冲突先保护用户改动再由主控协调。不得自行 reset、强停或清空工作区。
 
@@ -42,7 +42,7 @@
 
 独立审查结束后，仅对有可靠归因的执行任务执行一次 result。示例
 ```json
-{"revision":"实际版本","task":"逻辑任务ID","agent":"codex","model":"实际型号","domain":"code","level":"high","outcome":"pass","seconds":null,"repairs":1}
+{"revision":"实际版本","task":"逻辑任务ID","agent":"实际Agent","model":"实际型号","domain":"code","level":"high","outcome":"pass","seconds":null,"repairs":1}
 ```
 pass 指通过独立审查，fail 指确认由实现导致的最终失败。耗时为含返修实际工作秒数，未知填 null。按逻辑任务去重，跨模型接力无法归因、未验证、环境故障、取消、未完成均只记 checkpoint。参谋和审查本身不按执行通过率计分。
 

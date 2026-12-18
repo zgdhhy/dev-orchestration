@@ -122,12 +122,27 @@ if __name__ == "__main__":
     if not data:
         parser.error("授权池内没有可查询的模型，请检查客户端和目录")
     if args.list:
-        rows = dict(mode=mode, parallel=config["parallel"], models=[
-            dict(agent=a, model=m, efforts=efforts(a, info), description=info.get("description", ""))
-            for (a, m), info in data.items()])
+        agent_counts = {}
+        for agent, _ in data:
+            agent_counts[agent] = agent_counts.get(agent, 0) + 1
+        rows = dict(mode=mode, parallel=config["parallel"],
+                    agents=dict(sorted(agent_counts.items())),
+                    models=[
+                        dict(agent=a, model=m, efforts=efforts(a, info), description=info.get("description", ""))
+                        for (a, m), info in data.items()])
     else:
         try:
             rows = plan(args.assign, config, data, mode)
         except ValueError as error:
             parser.error(str(error))
+        used_agents = {row["args"][1] for row in rows}
+        all_agents = sorted({agent for agent, _ in data})
+        if len(rows) > 1 and len(used_agents) == 1 and len(all_agents) > 1:
+            sole = next(iter(used_agents))
+            others = ", ".join(a for a in all_agents if a != sole)
+            print(
+                f"提示：当前批次 {len(rows)} 项任务均指派给了 {sole}，但目录中还有其他可用 Agent（{others}）。"
+                "请确认已按胜任/额度/速度对比全部渠道，并在分工说明中写明未选用其他 Agent 的原因。",
+                file=sys.stderr,
+            )
     print(json.dumps(rows, ensure_ascii=False, indent=2))
