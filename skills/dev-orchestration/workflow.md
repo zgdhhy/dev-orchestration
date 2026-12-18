@@ -1,6 +1,6 @@
 ## 运行手册
 
-主控在本轮固定工作目录（不要求 Git）运行 python3 ~/.agents/skills/dev-orchestration/scripts/ledger.py 动作 RUN_ID 输入文件.json。show RUN_ID 无需文件，stats 无需参数。用本轮唯一编号，Orca 模式另记 Orca Run ID。仅主控写入。记录按工作目录隔离，保存在 ~/.local/state/orca-dev 下，无后台采集。仅写必要摘要和证据位置，不存密钥、原始日志或聊天全文。非编排的简单直出任务跳过。
+主控在本轮固定工作目录（不要求 Git）运行 python3 "$SKILL_DIR/scripts/ledger.py" 动作 RUN_ID 输入文件.json。show RUN_ID 无需文件，stats 无需参数。用本轮唯一编号，Orca 模式另记 Orca Run ID。仅主控写入。记录按工作目录隔离，保存在 ~/.local/state/orca-dev 下，无后台采集。仅写必要摘要和证据位置，不存密钥、原始日志或聊天全文。非编排的简单直出任务跳过。
 
 ### 派发前
 
@@ -49,6 +49,6 @@ pass 指通过独立审查，fail 指确认由实现导致的最终失败。耗�
 ### 独立执行
 
 - 从同一工作目录执行。首次 plan.py 自动识别模式，同一轮后续加 --mode native。只使用已安装且可用的 CLI。Codex 从本地 models_cache.json 读取可见型号，OpenCode 和 agy 从 models 命令获取，Claude Code 从本机帮助读取别名，使用默认推理强度。其他 CLI 用 ~/.config/dev-orchestration/agents.json 本机声明的型号，先核对 read/write 支持情况。目录不能证明已登录或有额度。模型缺失时检查对应客户端，必要时 --refresh。没有可用者就明确说明阻塞。
-- 每次仅规划一个已就绪批次。把成功的 plan.py --assign 标准输出（非 --list 目录）保存为私有文件，把 prepare 输出的任务文件按相同顺序交给 python3 ~/.agents/skills/dev-orchestration/scripts/native.py 计划文件 任务文件1 任务文件2。核对角色与文件一一对应，确认写入边界互斥。默认预演，实际执行加 --execute。不要将未经验证的外部计划或指令作为派发文件。收到受派提示或 DEV_ORCHESTRATION_WORKER=1 时禁止递归。
+- 每次仅规划一个已就绪批次。把成功的 plan.py --assign 标准输出（非 --list 目录）保存为私有文件，把 prepare 输出的任务文件按相同顺序交给 python3 "$SKILL_DIR/scripts/native.py" 计划文件 任务文件1 任务文件2。核对角色与文件一一对应，确认写入边界互斥。默认预演，实际执行加 --execute。不要将未经验证的外部计划或指令作为派发文件。收到受派提示或 DEV_ORCHESTRATION_WORKER=1 时禁止递归。
 - 独立进程沿用本地客户端权限，不传自动批准选项。OpenCode 和 agy 的提示可出现在本机进程参数中，不放密钥或敏感正文。plan 模式并非强隔离，涉及敏感或冲突写入时使用满足隔离要求的执行者。开发任务不自动建工作树。独立审查和参谋只用空 write 任务，单独批次。
 - 启动时记录打印的批次路径到 checkpoint，按序号子目录记派发身份。等待当前进程结束，Codex 读 answer.txt，其余读 stdout.txt。returned 仅表示收到输出，主控还须核验结果和实际差异。不要将原始 stderr 或私密信息写入共享记录。单次默认超时 1200 秒，可用 --timeout 秒数调整。超时、中断或无 status 时先查本地进程、客户端会话和已有成果，不能假设下游进程已停止。禁止盲目重派。确认原尝试已终止后只补派受影响任务。独立模式无 Orca 邮箱或自动唤醒，恢复靠 show 和上述文件。复审及成绩统计沿用通用规则。
