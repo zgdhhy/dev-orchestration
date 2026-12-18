@@ -1,6 +1,6 @@
 # dev-orchestration
 
-在 **Codex、OpenCode 或 Antigravity** 中明确要求使用本技能（如 `$dev-orchestration` 或多智能体编排）后，当前对话里的 Agent 会担任主控。本技能不会根据任务复杂度自动启用。它会根据任务难度和依赖关系决定如何分工、选用哪些模型，并在交付前安排独立审查。
+在 **Codex、Claude Code、OpenCode、Antigravity** 或其他能读取技能并运行本地工具的客户端中明确要求使用本技能（如 `$dev-orchestration` 或多智能体编排）后，当前对话里的 Agent 会担任主控。本技能不会根据任务复杂度自动启用。它会根据任务难度和依赖关系决定如何分工、选用哪些模型，并在交付前安排独立审查。
 
 简单请求默认由主控直接完成。需要协作时，可以在 **Orca** 中管理多个会话，也可以从**独立终端**调用本机已配置的 CLI。
 
@@ -13,9 +13,7 @@
 ```text
 请在这台设备上安装 https://github.com/zgdhhy/dev-orchestration
 
-先阅读 README，检查操作系统、Git、Python 和仓库访问权限。
-若已有本仓库，先检查本地改动，确认工作区干净后用 update.py 更新。
-首次安装请使用仓库根目录的 sync.py，先检查再应用，保留已有全局规则。
+请按 INSTALL.md 安装或更新，检查现有客户端和本地改动，保留原有配置。
 如有冲突，保留双方内容并告诉我差异，不要强制覆盖。
 安装后检查共享技能、客户端链接和触发规则，报告安装路径、版本及验证结果。
 仅做本地验证，不启动真实模型任务。
@@ -78,7 +76,7 @@
 | 能力 | Orca 会话 | 独立终端 |
 |---|---|---|
 | 如何识别 | 有会话身份且能查询当前编排状态 | 没有 Orca 会话身份 |
-| 如何执行 | Orca Workers | 调用本机 codex、opencode、agy 进程 |
+| 如何执行 | Orca Workers | 调用 codex、opencode、agy、claude 或已配置的本地 CLI |
 | 如何回收 | 消息、回调和工作区状态 | 等待进程结束，读取输出与状态文件 |
 | 如何隔离 | 需要时使用独立工作树 | 默认共享目录，主控检查写入冲突 |
 | 如何恢复 | 核对 Orca 实际状态和本地记录 | 核对进程、输出、任务记录和已有成果 |
@@ -89,35 +87,9 @@ Orca 模式使用官方的 `orca-cli` 和 `orchestration` 技能。独立终端�
 
 ## 手动安装
 
-已让 Agent 安装的设备可以跳过本节。准备 Git、Python 3.10 或更高版本，以及需要的客户端。先核对仓库来源和脚本内容。以下命令在用户目录下创建独立的配置仓库，不需要进入业务项目。
+按 [安装与迁移指南](INSTALL.md) 将共享技能目录链接到 Git 仓库。更新时使用 `git pull --ff-only` 并核对触发规则。无需运行安装脚本。运行编排工具仍需要 Python 3.10+。
 
-### Linux、macOS 和 WSL
-
-```bash
-cd ~
-git clone git@github.com:zgdhhy/dev-orchestration.git
-cd dev-orchestration
-python3 sync.py status
-python3 sync.py apply
-python3 sync.py status
-```
-
-已配置 GitHub HTTPS 凭据的设备可将克隆地址换成 `https://github.com/zgdhhy/dev-orchestration.git`。Windows 和 WSL 使用各自的用户目录，需分别安装。
-
-### Windows 原生 PowerShell
-
-在本机 NTFS 用户目录运行。安装器使用目录联接。独立派发需要 PATH 中可直接调用的原生可执行文件。若客户端只有 npm 的 .cmd 或 .ps1 启动器，建议在 WSL 内安装对应的 Linux 客户端。
-
-```powershell
-cd $HOME
-git clone git@github.com:zgdhhy/dev-orchestration.git
-cd dev-orchestration
-py -3 -X utf8 sync.py status
-py -3 -X utf8 sync.py apply
-py -3 -X utf8 sync.py status
-```
-
-最后一次检查应显示 `文件变化 0，新增链接 0`，表示本机配置与仓库一致。
+**接入其他 Agent** 时，先确认它是主控还是执行者。主控需要能读取技能并运行工具。新增执行者可以通过 [本机配置](INSTALL.md#4-扩展执行者) 注册 Orca Agent 或支持标准输入输出的 CLI。模型目录仅供主控选择，不会自动授权新的服务商。
 
 ### 离线测试
 
@@ -135,8 +107,8 @@ python3 -B skills/dev-orchestration/scripts/test_native.py
 | 现象 | 处理办法 |
 |---|---|
 | 已有独立技能目录或规则标记异常 | 先备份并比较已有文件。不要直接删除同名目录或覆盖其他全局规则。 |
-| 存在未同步的本机改动 | 比较仓库 skills/ 与 ~/.agents/skills/ 的对应文件，手动合并并让两份内容一致，再执行 apply。 |
-| 找不到模型或客户端 | 在启动主控的同一终端检查 PATH 和登录状态。独立模式读取 Codex 模型缓存、opencode models 和 agy models。 |
+| 存在未同步的本机改动 | 查看 git diff，保留并合并本地修改后再更新。 |
+| 找不到模型或客户端 | 在启动主控的同一终端检查 PATH 和登录状态。检查内置 CLI、模型缓存及本机扩展配置。 |
 | 任务超时或进程中断 | 先核对原进程、客户端会话及输出。确认已终止后只补派受影响的任务。 |
 | 审查显示未验证 | 查看缺失的验收证据或运行条件，补齐后针对同一版本复审。 |
 
@@ -150,14 +122,6 @@ python3 -B skills/dev-orchestration/scripts/test_native.py
 | 模型目录、缓存、运行模式与参数校验 | [目录与校验工具](skills/dev-orchestration/scripts/plan.py) |
 | 独立 CLI 进程与结果回收 | [独立执行器](skills/dev-orchestration/scripts/native.py) |
 | 任务说明、审查证据和历史统计 | [运行手册](skills/dev-orchestration/workflow.md) · [本地记录工具](skills/dev-orchestration/scripts/ledger.py) |
-| 安装、回收和拉取 | [安装工具](sync.py) · [更新工具](update.py) |
+| 安装、更新、恢复与扩展 | [操作指南](INSTALL.md) |
 
-安装器将 dev-orchestration 放在 `~/.agents/skills/`，并在下列三个目录中维护技能链接和 AGENTS.md 里的 orca-flow 标记区块。orca-cli 和 orchestration 由 Orca 自带并随其版本更新，不在本仓库同步范围内。
-
-- Codex 使用 `~/.codex/`
-- OpenCode 使用 `~/.config/opencode/`
-- Antigravity 使用 `~/.gemini/config/`
-
-**恢复**时先保存现状，再从 `~/.local/state/orca-workflow-sync/backups/` 选择对应时间的备份。home/ 对应用户目录，package/ 对应仓库目录。备份只含被替换的文件。
-
-**卸载**时只移除确认由安装器添加的技能链接和标记区块。其他客户端可能仍在使用共享技能目录，删除前先检查链接目标。任务记录保存在 `~/.local/state/orca-dev/`，模型目录缓存保存在 `~/.cache/orca-dev-plans/`，均不随 Git 同步。
+Orca 官方技能由 Orca 管理。任务记录在 `~/.local/state/orca-dev/`，模型目录缓存在 `~/.cache/orca-dev-plans/`，均不随 Git 同步。

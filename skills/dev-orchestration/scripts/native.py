@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-BINS = {"codex":"codex","antigravity":"agy","opencode":"opencode"}
+BINS = {"codex":"codex","antigravity":"agy","claude":"claude","opencode":"opencode"}
 
 
 def detect(cli=None):
@@ -28,11 +28,54 @@ def detect(cli=None):
     return "native"
 
 
+def extensions():
+    """Only user-owned machine configuration, never a project file."""
+    path = Path.home()/".config/dev-orchestration/agents.json"
+    if not path.exists():
+        return {}
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    for agent, spec in entries.items():
+        if agent in BINS or not re.fullmatch(r"[a-z][a-z0-9_-]*", agent):
+            raise ValueError(f"无效或重复的 Agent ID {agent}")
+        if not isinstance(spec, dict) or not isinstance(spec.get("prefix", ""), str):
+            raise ValueError(f"{agent} 配置无效")
+        if "binary" not in spec:
+            continue  # Orca-only
+        binary = spec["binary"]
+        if not isinstance(binary, str) or not Path(binary).is_absolute():
+            raise ValueError(f"{agent} 需要绝对可执行路径")
+        if not isinstance(spec.get("models"), list) or not spec["models"] or not all(
+            isinstance(m, str) and m.strip() and not m.startswith("-") for m in spec["models"]
+        ):
+            raise ValueError(f"{agent} 需要明确模型列表")
+        for key in ("read", "write"):
+            if key not in spec:
+                continue
+            args = spec[key]
+            if not isinstance(args, list) or not all(isinstance(x, str) for x in args) or args.count("{model}") != 1:
+                raise ValueError(f"{agent} {key} 需要独立的 {{model}} 参数")
+        if "read" not in spec and "write" not in spec:
+            raise ValueError(f"{agent} 未声明调用方式")
+    return entries
+
+
 def models(agent):
+    if agent not in BINS:
+        spec = extensions()[agent]
+        if not spec.get("binary") or not shutil.which(spec["binary"]):
+            return {}
+        return {(agent,m):{"id":m, "efforts":[], "description":"本机声明，需确认权限和可用性"}
+                for m in spec["models"]}
     if not shutil.which(BINS[agent]):
         return {}
     out = {}
-    if agent == "codex":
+    if agent == "claude":
+        help_text = subprocess.run(["claude", "--help"], text=True, capture_output=True,
+                                   check=True, timeout=15).stdout
+        # Only aliases advertised by this CLI. No inferred per-model efforts.
+        for alias in re.findall(r"'([a-z][a-z0-9.-]*)'", help_text.partition("--model <model>")[2].partition("full name")[0]):
+            out[alias] = []
+    elif agent == "codex":
         root = Path(os.getenv("CODEX_HOME") or Path.home()/".codex")
         for m in json.loads((root/"models_cache.json").read_text())["models"]:
             if m.get("visibility") == "list":
@@ -76,6 +119,18 @@ def command(row, packet, folder):
     if row["domain"] in ("design","review") and not readonly:
         raise ValueError("参谋与审查必须只读")
     prompt = "你是受派执行者，禁止再派发任务。完成后直接回复主控。\n"+text
+    if agent == "claude":
+        cmd = ["claude", "--print", "--no-session-persistence", "--model", mid]
+        if readonly:
+            cmd += ["--permission-mode", "plan", "--strict-mcp-config", "--tools", "Read,Glob,Grep"]
+        return cmd, prompt
+    if agent not in BINS:
+        spec = extensions().get(agent, {})
+        key = "read" if readonly else "write"
+        if (key not in spec or mid not in spec["models"] or not mid.startswith(spec.get("prefix",""))
+                or effort is not None):
+            raise ValueError(f"{agent} 未配置该模式或模型")
+        return [spec["binary"]] + [mid if x == "{model}" else x for x in spec[key]], prompt
     if agent=="codex":
         cmd = ["codex","exec","--ephemeral","--skip-git-repo-check","-s",
                "read-only" if readonly else "workspace-write","-m",mid,
@@ -120,13 +175,13 @@ def main():
         folder=batch/str(i)
         folder.mkdir()
         cmd,stdin=command(row,packet,folder)
-        prepared.append((cmd,stdin,folder))
+        prepared.append((cmd,stdin,folder,row["args"][1]))
     print(batch,flush=True)
     if not args.execute:
         print("预演完成，未启动执行者")
         return
     def run(job):
-        cmd,stdin,folder=job
+        cmd,stdin,folder,agent=job
         with (folder/"stdout.txt").open("w") as out, (folder/"stderr.txt").open("w") as err:
             try:
                 if os.name == "nt":
@@ -136,7 +191,7 @@ def main():
                     cmd[0]=binary
                 r=subprocess.run(cmd,input=stdin,text=True,stdout=out,stderr=err,
                                  timeout=args.timeout,env=dict(os.environ,DEV_ORCHESTRATION_WORKER="1"))
-                answer=folder/("answer.txt" if cmd[0]=="codex" else "stdout.txt")
+                answer=folder/("answer.txt" if agent=="codex" else "stdout.txt")
                 state="returned" if not r.returncode and answer.exists() and answer.read_text().strip() else "check"
             except (OSError,subprocess.TimeoutExpired) as exc:
                 state=type(exc).__name__

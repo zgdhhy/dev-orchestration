@@ -60,6 +60,34 @@ else:
         assert call(*cmd,"--execute").count("returned")==3
         env["FAIL"]="1"
         assert "check" in call(*cmd,"--execute",fail=True)
+        env.pop("FAIL")
+        for name in ("claude", "extra"):
+            binary = root/name
+            binary.write_text("#!"+sys.executable+"""
+import sys
+if "--help" in sys.argv:
+    print("--model <model> alias 'opus' or full name")
+else:
+    assert "受派" in sys.stdin.read()
+    if sys.argv[0].endswith("claude"):
+        assert "opus" in sys.argv and "plan" in sys.argv and "--strict-mcp-config" in sys.argv
+    else:
+        assert sys.argv[1:] == ["--read", "new-id"]
+    print("report")
+""")
+            binary.chmod(0o700)
+        settings=root/".config/dev-orchestration/agents.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"extra":{"binary":str(root/"extra"),"models":["new-id"],
+                                                "read":["--read","{model}"]},"other":{}}))
+        extra=dict(items[2],agent="extra",model="new-id")
+        claude=dict(items[2],agent="claude",model="opus")
+        assign([dict(claude,domain="design")],fail=True)
+        (root/"rows").write_text(assign([claude,extra]))
+        assert call(*cmd[:-1],"--execute").count("returned")==2
+        (root/"rows").write_text(assign([dict(extra,domain="code")]))
+        (root/"0").write_text('test\n{"write":["target"]}')
+        call(*cmd[:-2],"--execute",fail=True)
         env["DEV_ORCHESTRATION_WORKER"]="1"
         call(*cmd,"--execute",fail=True)
 

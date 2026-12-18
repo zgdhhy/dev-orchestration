@@ -3,6 +3,7 @@
   "pool": {
     "opencode": "huawei/",
     "codex": "",
+    "claude": "",
     "antigravity": ""
   }
 }

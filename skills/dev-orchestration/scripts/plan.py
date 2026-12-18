@@ -105,14 +105,19 @@ if __name__ == "__main__":
     action.add_argument("--assign", type=json.loads, help="主控明确指定的单批 JSON 数组")
     args = parser.parse_args()
     config = json.loads(Path(__file__).resolve().parents[1].joinpath("pool.json").read_text())
-    from native import detect
+    from native import detect, extensions
     import os
     if os.getenv("DEV_ORCHESTRATION_WORKER"):
         parser.error("禁止递归")
     cli = "native" if args.mode=="native" else detect(args.cli)
     if args.mode=="orca" and cli=="native":
         parser.error("没有可用的 Orca 会话")
-    data = snapshot(cli, config["pool"], args.run, args.refresh)
+    extra = extensions()
+    config["pool"].update({k:v.get("prefix","") for k,v in extra.items()})
+    run = args.run
+    if run and extra:
+        run += ":" + hashlib.sha256(json.dumps(extra, sort_keys=True).encode()).hexdigest()
+    data = snapshot(cli, config["pool"], run, args.refresh)
     mode = "native" if cli == "native" else "orca"
     if not data:
         parser.error("授权池内没有可查询的模型，请检查客户端和目录")
