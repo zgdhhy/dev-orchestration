@@ -1,6 +1,7 @@
 """Discover models and validate explicit assignments without ranking."""
 import argparse
 import hashlib
+import sqlite3
 import tempfile
 import json
 from pathlib import Path
@@ -8,6 +9,61 @@ import subprocess
 import sys
 
 LEVELS = ["low", "medium", "high", "xhigh"]
+
+
+def load_profiles():
+    path = Path.home() / ".config/dev-orchestration/profiles.json"
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("profiles.json 必须为 JSON 对象")
+    profiles = {}
+    for agent, info in raw.items():
+        if not isinstance(agent, str) or not isinstance(info, dict):
+            raise ValueError(f"profiles.json 中 {agent} 配置无效")
+        entry = {}
+        if "quota" in info:
+            if not isinstance(info["quota"], str) or not info["quota"].strip():
+                raise ValueError(f"{agent} 的 quota 必须为非空字符串")
+            entry["quota"] = info["quota"].strip()
+        if "strengths" in info:
+            if not isinstance(info["strengths"], list) or not all(
+                isinstance(x, str) and x.strip() for x in info["strengths"]
+            ):
+                raise ValueError(f"{agent} 的 strengths 必须为非空字符串列表")
+            entry["strengths"] = [x.strip() for x in info["strengths"]]
+        if "notes" in info:
+            if not isinstance(info["notes"], str):
+                raise ValueError(f"{agent} 的 notes 必须为字符串")
+            if info["notes"].strip():
+                entry["notes"] = info["notes"].strip()
+        if entry:
+            profiles[agent] = entry
+    return profiles
+
+
+def load_history():
+    key = hashlib.sha256(str(Path.cwd()).encode()).hexdigest()
+    db_path = Path.home() / ".local/state/orca-dev" / key / "ledger.sqlite"
+    if not db_path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""
+            SELECT agent,model,domain,level,count(*) AS samples,
+            round(avg(outcome='pass' AND repairs=0),3) AS first_pass,
+            round(avg(seconds),1) AS avg_seconds,round(avg(repairs),2) AS avg_repairs
+            FROM results GROUP BY agent,model,domain,level""").fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return {}
+    grouped = {}
+    for row in rows:
+        item = dict(row)
+        grouped.setdefault((item.pop("agent"), item.pop("model")), []).append(item)
+    return grouped
 
 
 def catalog(cli, pool):
@@ -122,27 +178,30 @@ if __name__ == "__main__":
     if not data:
         parser.error("授权池内没有可查询的模型，请检查客户端和目录")
     if args.list:
-        agent_counts = {}
+        try:
+            profiles = load_profiles()
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        hist = load_history()
+        agents_summary = {}
         for agent, _ in data:
-            agent_counts[agent] = agent_counts.get(agent, 0) + 1
+            entry = agents_summary.setdefault(agent, {"models": 0})
+            entry["models"] += 1
+        for agent, entry in agents_summary.items():
+            if agent in profiles:
+                entry["profile"] = profiles[agent]
+        model_rows = []
+        for (a, m), info in data.items():
+            row = dict(agent=a, model=m, efforts=efforts(a, info), description=info.get("description", ""))
+            if (a, m) in hist:
+                row["history"] = hist[(a, m)]
+            model_rows.append(row)
         rows = dict(mode=mode, parallel=config["parallel"],
-                    agents=dict(sorted(agent_counts.items())),
-                    models=[
-                        dict(agent=a, model=m, efforts=efforts(a, info), description=info.get("description", ""))
-                        for (a, m), info in data.items()])
+                    agents=dict(sorted(agents_summary.items())),
+                    models=model_rows)
     else:
         try:
             rows = plan(args.assign, config, data, mode)
         except ValueError as error:
             parser.error(str(error))
-        used_agents = {row["args"][1] for row in rows}
-        all_agents = sorted({agent for agent, _ in data})
-        if len(rows) > 1 and len(used_agents) == 1 and len(all_agents) > 1:
-            sole = next(iter(used_agents))
-            others = ", ".join(a for a in all_agents if a != sole)
-            print(
-                f"提示：当前批次 {len(rows)} 项任务均指派给了 {sole}，目录中还有其他可用 Agent（{others}）。"
-                "主控所属或擅长该任务的 Agent 可以继续使用，但请确认是否适合与其他可用 Agent 搭配分摊，并在分工说明中简述原因。",
-                file=sys.stderr,
-            )
     print(json.dumps(rows, ensure_ascii=False, indent=2))

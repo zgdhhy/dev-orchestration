@@ -45,15 +45,39 @@ else:
                for r,d,a,m,e in zip(["参谋","分析","核查"],["design","analysis","review"],
                                     ["antigravity","codex","opencode"],ids,["high",None,None])]
         listed=json.loads(call(scripts/"plan.py","--list"))
-        assert len(listed["models"])==3 and listed["agents"]=={"antigravity":1,"codex":1,"opencode":1}
+        assert len(listed["models"])==3 and listed["agents"]=={
+            "antigravity":{"models":1},"codex":{"models":1},"opencode":{"models":1}
+        }
+        assert not (root/".local/state/orca-dev").exists()
+        prof=root/".config/dev-orchestration/profiles.json"
+        prof.parent.mkdir(parents=True,exist_ok=True)
+        prof.write_text(json.dumps({
+            "opencode":{"quota":"充裕","strengths":["调研","常规任务"],"notes":"Huawei 渠道"},
+            "codex":{"quota":"中等","strengths":["后端开发"]}
+        },ensure_ascii=False))
+        listed_prof=json.loads(call(scripts/"plan.py","--list"))
+        assert listed_prof["agents"]["opencode"]["profile"]["quota"]=="充裕"
+        assert listed_prof["agents"]["codex"]["profile"]["strengths"]==["后端开发"]
+        assert "profile" not in listed_prof["agents"]["antigravity"]
+        import hashlib, sqlite3
+        db_dir=root/".local/state/orca-dev"/hashlib.sha256(str(root).encode()).hexdigest()
+        db_dir.mkdir(parents=True)
+        conn=sqlite3.connect(db_dir/"ledger.sqlite")
+        conn.execute("CREATE TABLE results(run TEXT,task TEXT,agent TEXT,model TEXT,domain TEXT,level TEXT,outcome TEXT,seconds REAL,repairs INTEGER)")
+        conn.execute("INSERT INTO results VALUES('r1','t1','opencode','huawei/DeepSeek-V4-Pro','research','low','pass',12.5,0)")
+        conn.commit(); conn.close()
+        listed_hist=json.loads(call(scripts/"plan.py","--list"))
+        oc_row=[m for m in listed_hist["models"] if m["agent"]=="opencode"][0]
+        assert oc_row["history"][0]["samples"]==1 and oc_row["history"][0]["first_pass"]==1.0
+        assert all("history" not in m for m in listed_hist["models"] if m["agent"]!="opencode")
         for invalid in [dict(items[0],effort="low"),dict(items[1],model="missing"),
                         dict(items[2],domain="design"),dict(items[2],effort="high")]:
             assign([invalid],fail=True)
         assign(items*2,fail=True)
         result,err=assign(items,with_err=True)
-        assert "均指派给了" not in err
+        assert not err.strip()
         single_out,single_err=assign([items[1],dict(items[1],role="分析2")],with_err=True)
-        assert len(json.loads(single_out))==2 and "均指派给了 codex" in single_err and "antigravity" in single_err
+        assert len(json.loads(single_out))==2 and not single_err.strip()
         assert json.loads(result)[0]["args"][-1]=="high"
         assert all(x["mode"]=="native" for x in json.loads(result))
         (root/"rows").write_text(result)
@@ -81,7 +105,7 @@ else:
 """)
             binary.chmod(0o700)
         settings=root/".config/dev-orchestration/agents.json"
-        settings.parent.mkdir(parents=True)
+        settings.parent.mkdir(parents=True,exist_ok=True)
         settings.write_text(json.dumps({"extra":{"binary":str(root/"extra"),"models":["new-id"],
                                                 "read":["--read","{model}"]},"other":{}}))
         extra=dict(items[2],agent="extra",model="new-id")
