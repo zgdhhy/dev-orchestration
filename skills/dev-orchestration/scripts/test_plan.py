@@ -114,18 +114,38 @@ def test_plan():
             assert bool(proc.returncode) == fail, f"args={args}\nstdout={proc.stdout}\nstderr={proc.stderr}"
             return proc.stdout
 
-        # 1. Auto-discovers all installed agents including new-agent, opencode2 (default_only), and broken (unavailable)
-        listed = json.loads(call("--run", "r1", "--list"))
-        agents = listed["agents"]
-        assert set(agents) == {"codex", "opencode", "opencode2", "claude", "new-agent", "broken"}
+        wl_file = root / ".config" / "dev-orchestration" / "whitelist.json"
+
+        def update(patch, fail=False):
+            out = call("--set-whitelist", json.dumps(patch), fail=fail)
+            if not fail:
+                return json.loads(out)["agents"]
+
+        def save_state():
+            state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        # Discovery is read-only and cold starts fail closed.
+        agents = json.loads(call("--whitelist"))["agents"]
+        assert set(agents) == set(state["models"])
+        assert not any(a["enabled"] or a["dispatchable"] for a in agents.values())
         assert agents["codex"]["models"][0]["is_default"] is True
         assert agents["codex"]["models"][0]["efforts"] == ["low", "medium", "high", "max"]
-        assert len(agents["opencode"]["models"]) == 2  # No hardcoded huawei/ restriction
         assert agents["opencode2"]["model_selection"] == "default_only"
-        assert agents["new-agent"]["models"][0]["id"] == "nova-latest"
         assert agents["broken"]["model_selection"] == "unavailable"
+        call("--list", fail=True)
+        assert not wl_file.exists()
 
-        # 2. Zero hard restrictions: claude and new-agent can be 参谋 (design), >4 tasks allowed, default_only works
+        # Enabling a client alone does not authorize any model.
+        update({"codex": {"enabled": True}, "opencode2": {"enabled": True},
+                "broken": {"enabled": True}})
+        call("--list", fail=True)
+        update({
+            "codex": {"models": {"gpt-6.3-astra": True}},
+            "opencode": {"enabled": True, "models": {"deepseek/deepseek-v4-pro": True}},
+            "new-agent": {"enabled": True, "models": {"nova-latest": True}},
+            "claude": {"enabled": True, "models": {"claude-opus-5-5": True}},
+        })
+        assert set(json.loads(call("--list"))["agents"]) == {"codex", "opencode", "new-agent", "claude"}
         batch = [
             {"role": "参谋", "domain": "design", "difficulty": "high", "agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
             {"role": "架构", "domain": "design", "difficulty": "xhigh", "agent": "new-agent", "model": "nova-latest", "effort": "high"},
@@ -134,13 +154,13 @@ def test_plan():
             {"role": "调研", "domain": "research", "difficulty": "low", "agent": "opencode", "model": "deepseek/deepseek-v4-pro", "effort": None},
             {"role": "辅助", "domain": "general", "difficulty": "low", "agent": "opencode2", "model": None, "effort": None},
         ]
-        assigned = json.loads(call("--run", "r1", "--assign", json.dumps(batch, ensure_ascii=False)))
-        assert len(assigned) == 6
+        assigned = json.loads(call("--assign", json.dumps(batch[:-1], ensure_ascii=False)))
+        assert len(assigned) == 5
         assert assigned[0]["args"] == ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"]
         assert assigned[3]["args"] == ["--agent", "codex", "--model", "gpt-6.3-astra"]
-        assert assigned[5]["args"] == ["--agent", "opencode2"]
+        call("--assign", json.dumps(batch), fail=True)
 
-        # 3. Typo & existence guards
+        # Typo and existence guards
         invalid_cases = [
             {"role": "x", "domain": "code", "difficulty": "low", "agent": "missing", "model": "m", "effort": None},
             {"role": "x", "domain": "code", "difficulty": "low", "agent": "broken", "model": None, "effort": None},
@@ -151,129 +171,88 @@ def test_plan():
             {"role": "x", "domain": "code", "difficulty": "low", "agent": "codex", "model": None, "effort": None},
         ]
         for case in invalid_cases:
-            call("--run", "r1", "--assign", json.dumps([case]), fail=True)
+            call("--assign", json.dumps([case]), fail=True)
 
-        # 4. Run cache + --refresh picks up newly added agent
-        state["installed"].append({"id": "brand-new", "name": "Brand New"})
-        state["models"]["brand-new"] = {"models": [{"id": "bn-1", "efforts": []}]}
-        state_file.write_text(json.dumps(state), encoding="utf-8")
+        # Each call must enforce edits immediately, including channel restrictions.
+        view = update({"new-agent": {"enabled": False},
+                       "opencode": {"prefixes": ["huawei/"]}})
+        assert not view["new-agent"]["models"][0]["enabled"]
+        assert view["opencode"]["prefixes"] == ["huawei/"]
+        assert [m["enabled"] for m in view["opencode"]["models"]] == [False, True]
+        for task in (batch[1], batch[4]):
+            call("--assign", json.dumps([task]), fail=True)
+        hw = dict(batch[4], model="huawei/DeepSeek-V4-Pro")
+        call("--assign", json.dumps([hw]))
 
-        cached = json.loads(call("--run", "r1", "--list"))
-        assert "brand-new" not in cached["agents"]
-        refreshed = json.loads(call("--run", "r1", "--refresh", "--list"))
-        assert "brand-new" in refreshed["agents"]
-
-        # 5. Auto-synced toggle whitelist (~/.config/dev-orchestration/whitelist.json)
-        wl_file = root / ".config" / "dev-orchestration" / "whitelist.json"
-        assert wl_file.exists()
-        wl = json.loads(wl_file.read_text(encoding="utf-8"))
-        assert wl["codex"] == {"enabled": True, "models": {"gpt-6.3-astra": True}}
-        assert wl["opencode2"] == {"enabled": True}
-        assert wl["brand-new"] == {"enabled": True, "models": {"bn-1": True}}
-
-        # User disables an agent and a specific model -> takes effect immediately without --refresh
-        wl["new-agent"]["enabled"] = False
-        wl["opencode"]["models"]["deepseek/deepseek-v4-pro"] = False
-        wl["broken"]["models"] = {"kept-on-transient-error": False}
-        wl_file.write_text(json.dumps(wl, indent=2), encoding="utf-8")
-
-        wl_listed = json.loads(call("--run", "r1", "--list"))
-        assert "new-agent" not in wl_listed["agents"]
-        assert [m["id"] for m in wl_listed["agents"]["opencode"]["models"]] == ["huawei/DeepSeek-V4-Pro"]
-        # Allowed assignments pass
-        wl_ok = [
-            {"role": "a", "domain": "code", "difficulty": "high", "agent": "codex", "model": "gpt-6.3-astra", "effort": "high"},
-            {"role": "b", "domain": "research", "difficulty": "low", "agent": "opencode", "model": "huawei/DeepSeek-V4-Pro", "effort": None},
-            {"role": "c", "domain": "design", "difficulty": "high", "agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
-        ]
-        assert len(json.loads(call("--run", "r1", "--assign", json.dumps(wl_ok)))) == 3
-        # Disabled agent or model is rejected
-        call(
-            "--run", "r1", "--assign",
-            json.dumps([{"role": "x", "domain": "code", "difficulty": "low", "agent": "new-agent", "model": "nova-latest", "effort": "high"}]),
-            fail=True,
+        # New agents, model upgrades and similar-looking providers stay off.
+        state["installed"].append({"id": "brand-new"})
+        state["models"]["brand-new"] = {"models": [{"id": "bn-1"}]}
+        state["models"]["codex"]["models"].append({"id": "gpt-6.4-astra", "isDefault": True})
+        state["models"]["opencode"]["models"].extend(
+            {"id": m} for m in ["huawei/new", "huawei2/new", "other/huawei/new"]
         )
-        call(
-            "--run", "r1", "--assign",
-            json.dumps([{"role": "x", "domain": "code", "difficulty": "low", "agent": "opencode", "model": "deepseek/deepseek-v4-pro", "effort": None}]),
-            fail=True,
-        )
+        save_state()
+        before = wl_file.read_bytes()
+        view = json.loads(call("--whitelist"))["agents"]
+        assert not view["brand-new"]["enabled"]
+        listed = json.loads(call("--list"))["agents"]
+        assert "brand-new" not in listed
+        assert [m["id"] for m in listed["codex"]["models"]] == ["gpt-6.3-astra"]
+        assert [m["id"] for m in listed["opencode"]["models"]] == [hw["model"], "huawei/new"]
+        upgraded = dict(batch[3], model="gpt-6.4-astra")
+        call("--assign", json.dumps([upgraded]), fail=True)
+        assert wl_file.read_bytes() == before
+        update({"codex": {"models": {upgraded["model"]: True}}})
+        call("--assign", json.dumps([upgraded]))
 
-        # Live reality changes: new flagship model released, old agent removed, transient error preserved
-        state["models"]["codex"]["models"].insert(
-            0, {"id": "gpt-6.4-astra", "isDefault": True, "efforts": [{"value": "high"}]}
-        )
-        state["installed"] = [a for a in state["installed"] if a["id"] != "opencode2"]
-        state_file.write_text(json.dumps(state), encoding="utf-8")
+        # Disappearance, unsupported explicit selection and discovery errors never
+        # erase a decision, even while making unrelated changes.
+        update({"opencode": {"models": {hw["model"]: False}}})
+        original = state["models"]["opencode"]
+        state["installed"] = [a for a in state["installed"] if a["id"] != "codex"]
+        for entry in [{"models": []}, {"unsupported": True}, {"error": "temporary"}]:
+            state["models"]["opencode"] = entry
+            save_state()
+            assert "opencode" not in json.loads(call("--list"))["agents"]
+            call("--assign", json.dumps([dict(hw, model=None)]), fail=True)
+            update({"brand-new": {"enabled": False}})
+        state["models"]["opencode"] = original
+        state["installed"].append({"id": "codex"})
+        save_state()
+        call("--assign", json.dumps([hw]), fail=True)
+        call("--assign", json.dumps([upgraded, dict(hw, model="huawei/new")]))
+        assert list(wl_file.parent.iterdir()) == [wl_file]
+        assert not (root / ".cache" / "orca-dev-plans").exists()
+        assert not (root / ".local" / "state" / "orca-dev").exists()
 
-        synced_listed = json.loads(call("--run", "r1", "--refresh", "--list"))
-        assert [m["id"] for m in synced_listed["agents"]["codex"]["models"]] == ["gpt-6.4-astra", "gpt-6.3-astra"]
-        assert "opencode2" not in synced_listed["agents"]
-        wl_after = json.loads(wl_file.read_text(encoding="utf-8"))
-        assert wl_after["codex"]["models"] == {"gpt-6.4-astra": True, "gpt-6.3-astra": True}
-        assert wl_after["new-agent"]["enabled"] is False  # Preserved
-        assert wl_after["opencode"]["models"]["deepseek/deepseek-v4-pro"] is False  # Preserved
-        assert "opencode2" not in wl_after  # Pruned removed agent
-        assert wl_after["broken"]["models"] == {"kept-on-transient-error": False}  # Preserved on transient failure
+        # Invalid edits are atomic, including a mixed batch.
+        before = wl_file.read_bytes()
+        for change in [
+            {"claude": {"enabled": False}, "ghost": {"enabled": True}},
+            {"codex": {"models": {"missing": True}}},
+            {"codex": {"enabled": 1}},
+            {"opencode": {"models": {batch[4]["model"]: True}}},
+            *[{"opencode": {"prefixes": x}} for x in ["/", ["/"], ["*"], ["huawei"], [""]]],
+        ]:
+            update(change, fail=True)
+            assert wl_file.read_bytes() == before
 
-        # Disabling everything fails cleanly
-        wl_all_off = {k: {"enabled": False} for k in wl_after}
-        wl_file.write_text(json.dumps(wl_all_off), encoding="utf-8")
-        call("--run", "r1", "--list", fail=True)
-        # Invalid schema (e.g. typo 'enable') fails loudly
-        wl_file.write_text(json.dumps({"codex": {"enable": False}}), encoding="utf-8")
-        call("--run", "r1", "--list", fail=True)
-        # Deleting whitelist.json resets everything to true and regenerates automatically
+        # A user may revoke the final permission. No reset can silently reopen it.
+        update({a: {"enabled": False} for a in json.loads(before)})
+        call("--list", fail=True)
+        for content in ['{"codex":{"enable":true}}', "", "{}"]:
+            wl_file.write_text(content)
+            call("--list", fail=True)
         wl_file.unlink()
-        reset_listed = json.loads(call("--run", "r1", "--list"))
-        assert "new-agent" in reset_listed["agents"]
-        assert len(reset_listed["agents"]["opencode"]["models"]) == 2
-        assert wl_file.exists()
+        call("--list", fail=True)
+        assert not wl_file.exists()
 
-        # 5b. Conversational whitelist view (--whitelist) and safe incremental update (--set-whitelist)
-        view_before = json.loads(call("--run", "r1", "--whitelist"))
-        assert view_before["whitelist_path"].endswith("whitelist.json")
-        assert view_before["agents"]["new-agent"]["enabled"] is True
-        # Apply incremental toggle patch via --set-whitelist
-        updated_view = json.loads(
-            call(
-                "--run",
-                "r1",
-                "--set-whitelist",
-                json.dumps(
-                    {
-                        "new-agent": {"enabled": False},
-                        "opencode": {"models": {"deepseek/deepseek-v4-pro": False}},
-                    }
-                ),
-            )
-        )
-        assert updated_view["agents"]["new-agent"]["enabled"] is False
-        oc_models = {m["id"]: m["enabled"] for m in updated_view["agents"]["opencode"]["models"]}
-        assert oc_models == {"deepseek/deepseek-v4-pro": False, "huawei/DeepSeek-V4-Pro": True}
-        # --list immediately reflects disabled items while --whitelist still shows full catalog including disabled items
-        after_set_list = json.loads(call("--run", "r1", "--list"))
-        assert "new-agent" not in after_set_list["agents"]
-        assert [m["id"] for m in after_set_list["agents"]["opencode"]["models"]] == ["huawei/DeepSeek-V4-Pro"]
-        after_set_full = json.loads(call("--run", "r1", "--whitelist"))
-        assert "new-agent" in after_set_full["agents"] and after_set_full["agents"]["new-agent"]["enabled"] is False
-        # Validation guards on --set-whitelist: unknown agent, unknown model, disabling everything
-        call("--run", "r1", "--set-whitelist", json.dumps({"ghost": {"enabled": False}}), fail=True)
-        call("--run", "r1", "--set-whitelist", json.dumps({"codex": {"models": {"nonexistent": False}}}), fail=True)
-        call(
-            "--run",
-            "r1",
-            "--set-whitelist",
-            json.dumps({k: {"enabled": False} for k in after_set_full["agents"]}),
-            fail=True,
-        )
-
-        # 6. Recursion guard
+        # Recursion guard
         env["DEV_ORCHESTRATION_WORKER"] = "1"
         call("--list", fail=True)
         env.pop("DEV_ORCHESTRATION_WORKER")
 
-        # 7. Broken Orca session rejected
+        # Broken Orca session rejected
         state["bad_session"] = True
         state_file.write_text(json.dumps(state), encoding="utf-8")
         call("--list", fail=True)

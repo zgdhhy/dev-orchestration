@@ -1,8 +1,7 @@
-"""Discover installed Orca agents/models, sync local toggle whitelist, and validate dispatch args."""
+"""Discover installed Orca agents/models, enforce local model permissions, and validate dispatch args."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,16 +17,18 @@ except ImportError:
 
 
 @contextmanager
-def _file_lock(lock_path):
-    lock_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with lock_path.open("a+", encoding="utf-8") as handle:
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+def _directory_lock(directory):
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    # The directory stays stable across atomic replacements of the whitelist.
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def resolve_cli(explicit=None):
@@ -125,30 +126,6 @@ def catalog(cli):
     return {"agents": {item["id"]: item for item in results}}
 
 
-def snapshot(cli, run, refresh=False):
-    if not run:
-        return catalog(cli)
-    key = json.dumps([cli, str(Path.cwd()), run], sort_keys=True)
-    root = Path.home() / ".cache" / "orca-dev-plans"
-    root.mkdir(parents=True, mode=0o700, exist_ok=True)
-    path = root / (hashlib.sha256(key.encode()).hexdigest() + ".json")
-    if not refresh:
-        try:
-            cached = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and isinstance(cached.get("agents"), dict):
-                return cached
-        except (OSError, ValueError, TypeError):
-            pass
-    else:
-        path.unlink(missing_ok=True)
-    data = catalog(cli)
-    if data.get("agents"):
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, delete=False) as tmp:
-            json.dump(data, tmp, ensure_ascii=False)
-        Path(tmp.name).replace(path)
-    return data
-
-
 def whitelist_path():
     return Path.home() / ".config" / "dev-orchestration" / "whitelist.json"
 
@@ -162,147 +139,103 @@ def _parse_whitelist(path):
     raw = json.loads(text)
     if not isinstance(raw, dict):
         raise ValueError("whitelist.json 必须为 JSON 对象")
-    parsed = {}
     for agent, cfg in raw.items():
-        if not isinstance(agent, str) or not agent.strip():
-            raise ValueError("whitelist.json 的键必须为非空 Agent ID")
-        key = agent.strip()
-        if not isinstance(cfg, dict):
-            raise ValueError(f"whitelist.json 中 '{key}' 必须为对象（含 enabled / models）")
-        unknown = set(cfg) - {"enabled", "models"}
-        if unknown:
-            raise ValueError(f"whitelist.json 中 '{key}' 包含无效字段: {', '.join(sorted(unknown))}")
-        enabled = cfg.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ValueError(f"whitelist.json 中 '{key}.enabled' 必须为布尔值 true/false")
-        entry = {"enabled": enabled}
-        if "models" in cfg:
-            models = cfg["models"]
-            if not isinstance(models, dict) or not all(
-                isinstance(m, str) and m.strip() and isinstance(v, bool) for m, v in models.items()
-            ):
-                raise ValueError(f"whitelist.json 中 '{key}.models' 必须为 {{模型ID: true/false}} 映射")
-            entry["models"] = {m.strip(): v for m, v in models.items()}
-        parsed[key] = entry
-    return parsed
+        _validate_rule(agent, cfg)
+    return raw
+
+
+def _validate_rule(agent, cfg):
+    if not isinstance(agent, str) or not agent or agent != agent.strip():
+        raise ValueError("无效的 Agent ID")
+    if not isinstance(cfg, dict) or not cfg or set(cfg) - {"enabled", "models", "prefixes"}:
+        raise ValueError(f"{agent} 仅支持 enabled、models 和 prefixes")
+    if not isinstance(cfg.get("enabled", False), bool):
+        raise ValueError(f"{agent}.enabled 必须为布尔值")
+    models = cfg.get("models", {})
+    if not isinstance(models, dict) or not all(
+        isinstance(mid, str) and mid and mid == mid.strip() and isinstance(flag, bool)
+        for mid, flag in models.items()
+    ):
+        raise ValueError(f"{agent}.models 必须为模型 ID 到布尔值的映射")
+    prefixes = cfg.get("prefixes", [])
+    if not isinstance(prefixes, list) or not all(
+        isinstance(prefix, str) and prefix.endswith("/") and len(prefix) > 1
+        and not any(c.isspace() or c in "*?[]" for c in prefix)
+        for prefix in prefixes
+    ):
+        raise ValueError(f"{agent}.prefixes 必须是以 / 结尾的渠道前缀数组")
 
 
 def _write_whitelist(path, toggles):
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
-        json.dump(toggles, tmp, ensure_ascii=False, indent=2)
-        tmp.write("\n")
-    Path(tmp.name).replace(path)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        pending = Path(tmp) / path.name
+        pending.write_text(json.dumps(toggles, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pending.chmod(0o600)
+        pending.replace(path)
 
 
-def _merge_with_catalog(data, existing):
-    synced = {}
-    for agent_id, info in data.get("agents", {}).items():
-        prev = existing.get(agent_id, {})
-        enabled = prev.get("enabled", True)
-        mode = info.get("model_selection")
-        if mode == "unavailable":
-            entry = {"enabled": enabled}
-            if "models" in prev:
-                entry["models"] = dict(prev["models"])
-            synced[agent_id] = entry
-        elif mode == "default_only":
-            synced[agent_id] = {"enabled": enabled}
-        else:
-            prev_models = prev.get("models", {})
-            synced[agent_id] = {
-                "enabled": enabled,
-                "models": {m["id"]: prev_models.get(m["id"], True) for m in info.get("models", [])},
-            }
-    return synced
+def _allowed(cfg, mid):
+    # Prefix rules constrain the entire channel. Explicit denials always win.
+    prefixes = cfg.get("prefixes", [])
+    flag = cfg.get("models", {}).get(mid)
+    if prefixes:
+        return flag is not False and any(mid.startswith(p) and mid != p for p in prefixes)
+    return flag is True
 
 
-def sync_whitelist(data):
-    """Sync whitelist.json with live Orca agents/models while preserving user false toggles."""
-    path = whitelist_path()
-    with _file_lock(path.with_suffix(".lock")):
-        existing = _parse_whitelist(path)
-        synced = _merge_with_catalog(data, existing)
-        if not path.exists() or synced != existing:
-            _write_whitelist(path, synced)
-    return synced
-
-
-def whitelist_view(data, toggles):
-    """Return full agent/model catalog annotated with current enabled/disabled status."""
+def whitelist_view(data, rules):
+    """Show discovery and effective permissions without changing stored rules."""
     agents = {}
-    for agent_id, info in data.get("agents", {}).items():
-        cfg = toggles.get(agent_id, {"enabled": True})
-        entry = dict(info)
-        entry["enabled"] = cfg.get("enabled", True)
-        if info.get("model_selection") == "explicit":
-            model_flags = cfg.get("models", {})
-            entry["models"] = [
-                dict(m, enabled=model_flags.get(m["id"], True)) for m in info.get("models", [])
-            ]
-        agents[agent_id] = entry
+    for agent, info in data["agents"].items():
+        cfg = rules.get(agent, {})
+        enabled = cfg.get("enabled", False)
+        models = [
+            dict(m, enabled=enabled and _allowed(cfg, m["id"]))
+            for m in info.get("models", [])
+        ]
+        agents[agent] = dict(info, enabled=enabled, prefixes=cfg.get("prefixes", []),
+                             models=models, dispatchable=info["model_selection"] == "explicit"
+                             and any(m["enabled"] for m in models))
     return {"whitelist_path": str(whitelist_path()), "agents": agents}
 
 
 def update_whitelist(data, patch):
-    """Apply validated partial toggle updates to whitelist.json and return updated view."""
+    """Only explicit edits change permissions. Discovery never prunes saved IDs."""
     if not isinstance(patch, dict) or not patch:
         raise ValueError("--set-whitelist 需要非空 JSON 对象")
     path = whitelist_path()
-    with _file_lock(path.with_suffix(".lock")):
-        existing = _parse_whitelist(path)
-        synced = _merge_with_catalog(data, existing)
-        for agent_id, delta in patch.items():
-            if not isinstance(agent_id, str) or not agent_id.strip():
-                raise ValueError("Agent ID 必须为非空字符串")
-            key = agent_id.strip()
-            if key not in synced:
-                raise ValueError(f"Agent '{key}' 不在当前本机已安装列表中")
-            if not isinstance(delta, dict) or not delta:
-                raise ValueError(f"'{key}' 的更新内容必须为非空对象（含 enabled 和/或 models）")
-            unknown = set(delta) - {"enabled", "models"}
-            if unknown:
-                raise ValueError(f"'{key}' 包含无效字段: {', '.join(sorted(unknown))}")
+    with _directory_lock(path.parent):
+        rules = _parse_whitelist(path)
+        for agent, delta in patch.items():
+            _validate_rule(agent, delta)
+            info = data["agents"].get(agent)
+            if info is None and agent not in rules:
+                raise ValueError(f"未知 Agent '{agent}'")
+            cfg = rules.setdefault(agent, {"enabled": False})
             if "enabled" in delta:
-                if not isinstance(delta["enabled"], bool):
-                    raise ValueError(f"'{key}.enabled' 必须为布尔值 true/false")
-                synced[key]["enabled"] = delta["enabled"]
-            if "models" in delta:
-                if "models" not in synced[key]:
-                    raise ValueError(f"Agent '{key}' 不支持按模型粒度配置开关")
-                models_patch = delta["models"]
-                if not isinstance(models_patch, dict) or not models_patch:
-                    raise ValueError(f"'{key}.models' 必须为非空 {{模型ID: true/false}} 映射")
-                for mid, flag in models_patch.items():
-                    if not isinstance(mid, str) or not mid.strip() or not isinstance(flag, bool):
-                        raise ValueError(f"'{key}.models' 中 '{mid}' 的值必须为布尔值 true/false")
-                    mkey = mid.strip()
-                    if mkey not in synced[key]["models"]:
-                        raise ValueError(f"模型 '{mkey}' 不在 '{key}' 当前可用列表中")
-                    synced[key]["models"][mkey] = flag
-
-        if not apply_whitelist(data, synced).get("agents"):
-            raise ValueError("更新后将没有任何可用 Agent 或模型，请至少保留一项启用")
-        _write_whitelist(path, synced)
-    return whitelist_view(data, synced)
+                cfg["enabled"] = delta["enabled"]
+            if "prefixes" in delta:
+                cfg["prefixes"] = delta["prefixes"]
+            visible = {m["id"] for m in (info or {}).get("models", [])}
+            for mid, flag in delta.get("models", {}).items():
+                if mid not in visible and mid not in cfg.get("models", {}):
+                    raise ValueError(f"未知模型 '{agent}/{mid}'")
+                cfg.setdefault("models", {})[mid] = flag
+                if flag and not _allowed(cfg, mid):
+                    raise ValueError(f"模型 '{mid}' 超出 {agent} 已授权的渠道范围")
+        _write_whitelist(path, rules)
+    return whitelist_view(data, rules)
 
 
-def apply_whitelist(data, toggles):
+def apply_whitelist(data, rules):
     filtered = {}
-    for agent_id, info in data.get("agents", {}).items():
-        cfg = toggles.get(agent_id, {"enabled": True})
-        if not cfg.get("enabled", True):
+    for agent, info in data["agents"].items():
+        cfg = rules.get(agent, {})
+        if not cfg.get("enabled", False) or info.get("model_selection") != "explicit":
             continue
-        if info.get("model_selection") == "explicit":
-            model_flags = cfg.get("models", {})
-            models = [m for m in info.get("models", []) if model_flags.get(m["id"], True)]
-            if not models:
-                continue
-            entry = dict(info)
-            entry["models"] = models
-            filtered[agent_id] = entry
-        else:
-            filtered[agent_id] = dict(info)
+        models = [m for m in info["models"] if _allowed(cfg, m["id"])]
+        if models:
+            filtered[agent] = dict(info, models=models)
     return {"agents": filtered}
 
 
@@ -323,30 +256,24 @@ def assign(tasks, data):
         model_id = task["model"]
         effort = task["effort"]
         info = agents.get(agent_id)
-        if not info or info.get("model_selection") == "unavailable":
+        if not info or info.get("model_selection") != "explicit":
             raise ValueError(f"第 {idx} 项 Agent '{agent_id}' 未安装、已被白名单禁用或当前不可用")
 
         flags = ["--agent", agent_id]
-        if info["model_selection"] == "default_only":
-            if model_id is not None or effort is not None:
-                raise ValueError(
-                    f"第 {idx} 项 Agent '{agent_id}' 使用自身默认模型配置，model 和 effort 请填 null"
-                )
-        else:
-            if not isinstance(model_id, str) or not model_id.strip():
-                raise ValueError(f"第 {idx} 项请为 Agent '{agent_id}' 指定具体 model")
-            by_id = {m["id"]: m for m in info.get("models", [])}
-            if model_id not in by_id:
-                raise ValueError(f"第 {idx} 项模型 '{model_id}' 不在 '{agent_id}' 当前可用列表中")
-            choices = by_id[model_id].get("efforts", [])
-            if effort is not None:
-                if not choices:
-                    raise ValueError(f"第 {idx} 项模型 '{model_id}' 不支持 effort，请填 null")
-                if effort not in choices:
-                    raise ValueError(f"第 {idx} 项 effort '{effort}' 不可用，可选值: {choices}")
-            flags.extend(["--model", model_id])
-            if effort is not None:
-                flags.extend(["--effort", effort])
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError(f"第 {idx} 项请为 Agent '{agent_id}' 指定具体 model")
+        by_id = {m["id"]: m for m in info.get("models", [])}
+        if model_id not in by_id:
+            raise ValueError(f"第 {idx} 项模型 '{model_id}' 不在 '{agent_id}' 当前可用列表中")
+        choices = by_id[model_id].get("efforts", [])
+        if effort is not None:
+            if not choices:
+                raise ValueError(f"第 {idx} 项模型 '{model_id}' 不支持 effort，请填 null")
+            if effort not in choices:
+                raise ValueError(f"第 {idx} 项 effort '{effort}' 不可用，可选值: {choices}")
+        flags.extend(["--model", model_id])
+        if effort is not None:
+            flags.extend(["--effort", effort])
 
         rows.append(
             {
@@ -364,54 +291,32 @@ def assign(tasks, data):
 
 def main():
     parser = argparse.ArgumentParser(description="Discover Orca agents/models and validate dispatch args.")
-    parser.add_argument("--run", help="本次编排唯一 ID（用于同轮复用模型目录缓存）")
-    parser.add_argument("--refresh", action="store_true", help="刷新本轮模型目录缓存")
     parser.add_argument("--cli", help="显式指定 Orca CLI 路径")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--list", action="store_true", help="自动发现并返回白名单中已启用的 Orca Agent 与模型")
     action.add_argument("--assign", type=json.loads, help="校验主控指定的单批派发 JSON 数组并生成 Orca 参数")
-    action.add_argument("--whitelist", action="store_true", help="同步并返回本机全部 Agent/模型及当前白名单开关状态")
+    action.add_argument("--whitelist", action="store_true", help="只读查看本机全部 Agent/模型及当前白名单开关状态")
     action.add_argument("--set-whitelist", type=json.loads, help="增量更新本机白名单开关 JSON 并返回最新状态")
     args = parser.parse_args()
 
     cli = resolve_cli(args.cli)
     try:
-        raw_data = snapshot(cli, args.run, args.refresh)
-    except RuntimeError as exc:
-        parser.error(str(exc))
-
-    if not raw_data.get("agents"):
-        parser.error("当前 Orca 环境中没有已安装的 Agent")
-
-    if args.set_whitelist is not None:
-        try:
-            output = update_whitelist(raw_data, args.set_whitelist)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        print(json.dumps(output, ensure_ascii=False, indent=2))
-        return
-
-    try:
-        toggles = sync_whitelist(raw_data)
-    except (OSError, ValueError) as exc:
-        parser.error(str(exc))
-
-    if args.whitelist:
-        output = whitelist_view(raw_data, toggles)
-    else:
-        data = apply_whitelist(raw_data, toggles)
-        if not data.get("agents"):
-            parser.error(
-                f"所有 Agent 或模型均已在 {whitelist_path()} 中禁用，请启用至少一项或删除该文件"
-            )
-        if args.list:
-            output = data
+        if args.set_whitelist is not None:
+            output = update_whitelist(catalog(cli), args.set_whitelist)
         else:
-            try:
-                output = assign(args.assign, data)
-            except ValueError as exc:
-                parser.error(str(exc))
-
+            raw = catalog(cli)
+            rules = _parse_whitelist(whitelist_path())
+            if args.whitelist:
+                output = whitelist_view(raw, rules)
+            else:
+                if not raw.get("agents"):
+                    parser.error("当前 Orca 环境中没有已安装的 Agent")
+                data = apply_whitelist(raw, rules)
+                if not data["agents"]:
+                    parser.error("没有可派发的已授权模型。请用 --whitelist 检查授权与工作区")
+                output = data if args.list else assign(args.assign, data)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        parser.error(str(exc))
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
