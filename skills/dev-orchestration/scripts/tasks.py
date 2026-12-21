@@ -14,7 +14,16 @@ def nonempty(x):
     return isinstance(x, str) and bool(x.strip())
 
 
+def task_ids(values):
+    require(isinstance(values, list) and all(
+        isinstance(value, str) and value.isascii() and value.isidentifier()
+        for value in values
+    ), "依赖和完成记录必须为任务 ID 数组")
+    return set(values)
+
+
 def packets(data):
+    completed = task_ids(data.get("completed", []))
     owners = []
     output = {}
     require(data.get("tasks"), "缺少任务")
@@ -23,6 +32,9 @@ def packets(data):
             require(nonempty(task.get(k)), k)
         name = task["id"]
         require(name not in output and name.isascii() and name.isidentifier(), "重复或非法任务 ID")
+        require(name not in completed, f"{name} 同时出现在当前批次与已完成记录中，返修需使用新 ID")
+        missing = task_ids(task.get("depends_on", [])) - completed
+        require(not missing, f"{name} 前置任务未完成: {sorted(missing)}")
         require(isinstance(task.get("write"),list), "写入范围必须为数组")
         for item in task["write"]:
             path = Path(item)

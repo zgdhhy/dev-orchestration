@@ -160,6 +160,13 @@ def test_plan():
         assert assigned[3]["args"] == ["--agent", "codex", "--model", "gpt-6.3-astra"]
         call("--assign", json.dumps(batch), fail=True)
 
+        # Difficulty describes the work. The manager chooses any supported effort.
+        custom = dict(batch[2], difficulty="复杂联调", effort="low")
+        chosen = json.loads(call("--assign", json.dumps([custom])))[0]
+        assert chosen["difficulty"] == custom["difficulty"]
+        assert chosen["args"][-2:] == ["--effort", "low"]
+        call("--assign", json.dumps([dict(custom, effort="invalid")]), fail=True)
+
         # Typo and existence guards
         invalid_cases = [
             {"role": "x", "domain": "code", "difficulty": "low", "agent": "missing", "model": "m", "effort": None},

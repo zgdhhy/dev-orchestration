@@ -35,6 +35,13 @@ def test_flow():
         def review(current, reject=False):
             return call("review", {"gate": gate, "report": current}, reject=reject)
 
+        dependent = dict(task, depends_on=["source"])
+        call("prepare", {"tasks": [dependent]}, reject=True)
+        call("prepare", {"tasks": [dict(task, id="source"), dependent]}, reject=True)
+        ready = {"tasks": [dependent], "completed": ["source"]}
+        assert "editor" in call("prepare", ready)
+        call("prepare", dict(ready, completed=["source", "editor"]), reject=True)
+        call("prepare", dict(ready, completed="source"), reject=True)
         bundle = call("prepare", batch)
         assert set(bundle) == {"api", "ui"}
         assert "复用已有布局" not in bundle["api"]
