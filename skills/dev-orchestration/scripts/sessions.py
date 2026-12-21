@@ -1,5 +1,6 @@
 """Scan and safely archive/delete Orca-dispatched worker conversations across agent CLIs."""
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -10,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-MARKER = "You are a dispatched worker."
+MARKER = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker."
 DISPATCH_RE = re.compile(r"\bctx_[a-f0-9]+\b")
 TASK_RE = re.compile(r"\btask_[a-f0-9]+\b")
 ACTIVE_STATES = {"starting", "running", "waiting", "queued", "pending"}
@@ -21,10 +22,10 @@ def _resolve_orca_cli(explicit=None):
 
 
 def _orca_worker_index(cli=None):
-    """Return (active_dispatches, workspace_dirs, worker_count) from Orca if reachable."""
+    """Index unique Orca dispatches. None means the registry was unavailable."""
     path = _resolve_orca_cli(cli)
     if not path:
-        return set(), set(), {}
+        return set(), set(), None
     try:
         proc = subprocess.run(
             [path, "orchestration", "worker-list", "--json"],
@@ -34,30 +35,35 @@ def _orca_worker_index(cli=None):
         )
         body = json.loads(proc.stdout) if proc.stdout.strip() else {}
     except (OSError, subprocess.SubprocessError, ValueError):
-        return set(), set(), {}
-    if proc.returncode != 0 or not body.get("ok"):
-        return set(), set(), {}
+        return set(), set(), None
+    if proc.returncode != 0 or not isinstance(body, dict) or not body.get("ok"):
+        return set(), set(), None
 
     active = set()
     workspaces = set()
-    dispatch_ws = {}
-    workers = body.get("result", {}).get("workers", [])
+    records = {}
+    result = body.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("workers"), list):
+        return set(), set(), None
+    workers = result["workers"]
     for item in workers:
         if not isinstance(item, dict):
             continue
         did = item.get("dispatchId")
+        if not isinstance(did, str) or not did:
+            continue
+        records[did] = None if did in records else item
         liveness = (item.get("liveness") or "").lower()
         state = (item.get("state") or "").lower()
-        if did and (liveness != "exited" or state in ACTIVE_STATES):
+        if liveness != "exited" or not state or state in ACTIVE_STATES:
             active.add(did)
         ws = item.get("workspace") or ""
         if "::" in ws:
             ws_path = ws.split("::", 1)[1]
-            if did and ws_path:
-                dispatch_ws[did] = ws_path
-            if ws_path and Path(ws_path).is_dir():
+            item["project_path"] = ws_path
+            if Path(ws_path).is_absolute() and Path(ws_path).is_dir():
                 workspaces.add(ws_path)
-    return active, workspaces, dispatch_ws
+    return active, workspaces, records
 
 
 def _extract_ids(text):
@@ -84,6 +90,33 @@ def _extract_task_hint(text):
     return "Orca dispatched worker"
 
 
+def worker_prompt(text):
+    if not isinstance(text, str):
+        return False
+    header = text.lstrip()
+    return header.startswith(MARKER) and all(_extract_ids(header))
+
+
+def opencode_prompt(raw):
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw if worker_prompt(raw) else None
+    if not isinstance(data, dict):
+        return None
+    for msg in data.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        info = msg.get("info") or {}
+        if (msg.get("role") or info.get("role") or msg.get("type")) != "user":
+            continue
+        text = msg.get("text") or next(
+            (part.get("text") for part in msg.get("parts", [])
+             if isinstance(part, dict) and part.get("type") == "text"), None)
+        return text if worker_prompt(text) else None
+    return None
+
+
 def scan_codex(active_dispatches):
     root = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "sessions"
     if not root.exists():
@@ -107,18 +140,20 @@ def scan_codex(active_dispatches):
                     if kind == "session_meta":
                         sid = pay.get("id") or pay.get("session_id")
                         cwd = pay.get("cwd")
+                        continue
                     elif kind == "response_item" and pay.get("role") == "user":
-                        for chunk in pay.get("content") or []:
-                            txt = (chunk.get("text") or "") if isinstance(chunk, dict) else ""
-                            if MARKER in txt:
-                                matched_text = txt
-                                break
+                        text = next((chunk["text"] for chunk in pay.get("content") or []
+                                     if isinstance(chunk, dict) and chunk.get("text")), "")
                     elif kind == "event_msg" and pay.get("type") == "user_message":
-                        txt = pay.get("message") or ""
-                        if MARKER in txt:
-                            matched_text = txt
-                    if matched_text and sid:
-                        break
+                        text = pay.get("message") or ""
+                    else:
+                        continue
+                    # Only the initial request can establish a worker session.
+                    if not text.strip() or text.lstrip().startswith(("# AGENTS.md instructions", "<environment_context>")):
+                        continue
+                    if worker_prompt(text):
+                        matched_text = text
+                    break
         except OSError:
             continue
 
@@ -189,9 +224,11 @@ def scan_opencode(active_dispatches, workspace_dirs, extra_cwd=None):
                 text=True,
                 timeout=20,
             )
-            if proc.returncode != 0 or MARKER not in proc.stdout:
+            if proc.returncode != 0:
                 return None
-            raw = proc.stdout
+            raw = opencode_prompt(proc.stdout)
+            if not raw:
+                return None
         except (OSError, subprocess.SubprocessError):
             return None
         dispatch_id, task_id = _extract_ids(raw)
@@ -203,7 +240,7 @@ def scan_opencode(active_dispatches, workspace_dirs, extra_cwd=None):
             "target": f"opencode:{sid}",
             "dispatch_id": dispatch_id,
             "task_id": task_id,
-            "cwd": meta.get("directory") or folder,
+            "cwd": meta.get("directory"),
             "title": (meta.get("title") or _extract_task_hint(raw))[:80],
             "updated_at": _iso_utc(updated_ts) if updated_ts > 0 else None,
             "updated_ts": updated_ts,
@@ -245,13 +282,13 @@ def scan_claude(active_dispatches):
                     msg = obj.get("message")
                     if isinstance(msg, dict) and msg.get("role") == "user":
                         content = msg.get("content")
-                        if isinstance(content, str) and MARKER in content:
+                        if worker_prompt(content):
                             matched_text = content
                             break
                         if isinstance(content, list):
                             for chunk in content:
                                 txt = (chunk.get("text") or "") if isinstance(chunk, dict) else ""
-                                if MARKER in txt:
+                                if worker_prompt(txt):
                                     matched_text = txt
                                     break
                     if matched_text:
@@ -289,13 +326,14 @@ def _read_agy_transcript(brain_dir):
             try:
                 with candidate.open(encoding="utf-8", errors="ignore") as handle:
                     first_lines = [handle.readline() for _ in range(10)]
-                raw = "".join(first_lines)
                 for line in first_lines:
                     if not line.strip():
                         continue
                     try:
                         obj = json.loads(line)
                     except ValueError:
+                        continue
+                    if not isinstance(obj, dict) or obj.get("role", "user") != "user":
                         continue
                     texts = []
                     def walk(val):
@@ -309,15 +347,15 @@ def _read_agy_transcript(brain_dir):
                                 walk(v)
                     walk(obj)
                     for txt in texts:
-                        if MARKER in txt:
-                            return candidate, txt
-                return candidate, raw
+                        if worker_prompt(txt):
+                            return candidate, txt, obj.get("cwd")
+                return None, "", None
             except OSError:
-                return None, ""
-    return None, ""
+                return None, "", None
+    return None, "", None
 
 
-def scan_antigravity(active_dispatches, dispatch_workspaces):
+def scan_antigravity(active_dispatches):
     found = []
     seen = set()
     current_scratch = os.getenv("ORCA_CHAT_SCRATCH_DIR") or ""
@@ -333,8 +371,8 @@ def scan_antigravity(active_dispatches, dispatch_workspaces):
             for conv_dir in sorted(brain_root.iterdir()):
                 if not conv_dir.is_dir():
                     continue
-                tfile, raw = _read_agy_transcript(conv_dir)
-                if not tfile or MARKER not in raw:
+                tfile, raw, cwd = _read_agy_transcript(conv_dir)
+                if not tfile or not worker_prompt(raw):
                     continue
                 conv_id = conv_dir.name
                 if not conv_id or conv_id.startswith("-") or ("orca", conv_id) in seen:
@@ -350,7 +388,7 @@ def scan_antigravity(active_dispatches, dispatch_workspaces):
                         "target": f"antigravity:orca:{conv_id}",
                         "dispatch_id": dispatch_id,
                         "task_id": task_id,
-                        "cwd": dispatch_workspaces.get(dispatch_id) if dispatch_id else None,
+                        "cwd": cwd,
                         "title": _extract_task_hint(raw),
                         "updated_at": _iso_utc(mtime),
                         "updated_ts": mtime,
@@ -370,8 +408,8 @@ def scan_antigravity(active_dispatches, dispatch_workspaces):
         for conv_dir in sorted(global_brain.iterdir()):
             if not conv_dir.is_dir():
                 continue
-            tfile, raw = _read_agy_transcript(conv_dir)
-            if not tfile or MARKER not in raw:
+            tfile, raw, cwd = _read_agy_transcript(conv_dir)
+            if not tfile or not worker_prompt(raw):
                 continue
             conv_id = conv_dir.name
             if not conv_id or conv_id.startswith("-") or ("global", conv_id) in seen:
@@ -386,7 +424,7 @@ def scan_antigravity(active_dispatches, dispatch_workspaces):
                     "target": f"antigravity:{conv_id}",
                     "dispatch_id": dispatch_id,
                     "task_id": task_id,
-                    "cwd": dispatch_workspaces.get(dispatch_id) if dispatch_id else None,
+                    "cwd": cwd,
                     "title": _extract_task_hint(raw),
                     "updated_at": _iso_utc(mtime),
                     "updated_ts": mtime,
@@ -398,9 +436,31 @@ def scan_antigravity(active_dispatches, dispatch_workspaces):
     return found
 
 
+def verification_error(item, records, counts):
+    if records is None:
+        return "Orca 派发目录不可用"
+    did = item["dispatch_id"]
+    if did not in records:
+        return "未找到派发记录"
+    record = records[did]
+    if record is None or counts[did] != 1:
+        return "派发记录或本地会话不唯一"
+    if record.get("taskId") != item["task_id"]:
+        return "任务 ID 不匹配"
+    cwd, workspace = item.get("cwd"), record.get("project_path")
+    if not all(isinstance(path, str) and Path(path).is_absolute() for path in (cwd, workspace)):
+        return "缺少独立工作区路径"
+    try:
+        if Path(cwd).resolve() != Path(workspace).resolve():
+            return "工作区不匹配"
+    except (OSError, ValueError, RuntimeError):
+        return "工作区路径无法核实"
+    return None
+
+
 def scan_all(cli=None, agents=None, dispatches=None, cwd_filter=None, older_than_hours=None):
     wanted = set(agents) if agents else {"codex", "opencode", "claude", "antigravity"}
-    active_dispatches, workspace_dirs, dispatch_workspaces = _orca_worker_index(cli)
+    active_dispatches, workspace_dirs, records = _orca_worker_index(cli)
 
     items = []
     if "codex" in wanted:
@@ -410,7 +470,16 @@ def scan_all(cli=None, agents=None, dispatches=None, cwd_filter=None, older_than
     if "claude" in wanted:
         items.extend(scan_claude(active_dispatches))
     if "antigravity" in wanted:
-        items.extend(scan_antigravity(active_dispatches, dispatch_workspaces))
+        items.extend(scan_antigravity(active_dispatches))
+
+    counts = Counter(item["dispatch_id"] for item in items)
+    for item in items:
+        reason = verification_error(item, records, counts)
+        item["verified"] = reason is None
+        if reason:
+            item["reason"] = reason
+        if reason or item["active"]:
+            item["supported_actions"] = []
 
     if dispatches:
         dispatch_set = set(dispatches)
@@ -463,8 +532,10 @@ def clean_sessions(action, targets, dispatches, execute=False, cli=None, cwd_fil
 
     results = []
     for item in selected:
+        if not item["verified"]:
+            raise ValueError(f"目标 {item['target']} 无法核实：{item['reason']}，禁止清理")
         if item["active"]:
-            raise ValueError(f"目标 '{item['target']}'（{item['dispatch_id']}）仍在 Orca 运行中，禁止清理")
+            raise ValueError(f"目标 '{item['target']}'（{item['dispatch_id']}）仍在运行或无法确认已退出，禁止清理")
         if not item["supported_actions"]:
             raise ValueError(
                 f"目标 '{item['target']}' 由 Orca 内部隔离管理，仅支持只读盘点，不支持外部脚本删除"
@@ -534,7 +605,7 @@ def main():
     parser.add_argument("--cli", help="显式指定 Orca CLI 路径")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan_p = sub.add_parser("scan", help="只读扫描各平台由 Orca 编排产生的子会话（自动跳过普通手聊对话）")
+    scan_p = sub.add_parser("scan", help="只读扫描并区分 Orca 已核实会话与待核实候选")
     scan_p.add_argument("--agents", help="逗号分隔平台过滤（codex,opencode,claude,antigravity）")
     scan_p.add_argument("--dispatches", help="逗号分隔 Dispatch ID 过滤（用于仅查看本轮编排子会话）")
     scan_p.add_argument("--cwd", help="按工作区路径前缀过滤")
@@ -558,15 +629,18 @@ def main():
                 cwd_filter=args.cwd,
                 older_than_hours=args.older_than_hours,
             )
+            unverified = [_public_item(x) for x in items if not x["verified"]]
+            items = [x for x in items if x["verified"]]
             by_agent = {}
             for item in items:
                 by_agent[item["agent"]] = by_agent.get(item["agent"], 0) + 1
             output = {
                 "total": len(items),
+                "unverified": unverified,
                 "by_agent": by_agent,
                 "notes": {
                     "antigravity": "Orca 隔离的 Antigravity worker 会话（managed_by=orca）支持只读盘点，不支持外部硬删；独立全局 agy 会话支持官方 clean 删除。",
-                    "safety": "仅包含含 Orca 派发标记的编排子会话；普通手动对话已被自动排除。",
+                    "safety": "仅统计通过 Orca 派发记录核验的会话。未核实项和未确认退出的会话禁止清理。",
                 },
                 "sessions": [_public_item(x) for x in items],
             }

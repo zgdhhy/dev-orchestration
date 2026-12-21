@@ -82,5 +82,5 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 多 Agent 编排会在 Codex、OpenCode 等外部客户端留下子会话记录，可通过 `python3 "$SKILL_DIR/scripts/sessions.py"` 按需扫描清理（方案 A）或在每轮编排交付后仅清理本轮子会话（方案 B）：
 
-- `scan` 只读扫描 Codex、OpenCode、Claude Code 与 Antigravity，精准匹配 Orca 派发标记，自动排除普通手动对话和运行中 worker；
+- `scan` 只读扫描 Codex、OpenCode、Claude Code 与 Antigravity，通过 Orca 派发 ID、任务 ID 和工作区交叉核验。无法核实的候选单列在 `unverified`，仅已核实且确认退出的会话可按支持动作清理。
 - `clean` 默认仅预演，须用户明确确认并加 `--execute` 才调用各平台官方命令（`codex archive/delete`、`opencode session delete`、`agy conversations clean`）执行；Orca 内部隔离托管的 Antigravity worker 仅做只读盘点，不硬删内部目录。

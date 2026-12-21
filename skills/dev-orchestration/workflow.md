@@ -53,7 +53,9 @@ python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"接口开发","domain":
 
 ### 跨平台编排对话清理
 
-使用 `python3 "$SKILL_DIR/scripts/sessions.py"` 扫描并清理 Codex、OpenCode、Claude Code 与 Antigravity 中由 Orca 编排产生的子会话（自动匹配 Orca 派发标记，跳过普通手聊对话与运行中 worker；Orca 内部隔离托管的 Antigravity 会话支持只读盘点，不硬删内部目录）。
+使用 `python3 "$SKILL_DIR/scripts/sessions.py"` 扫描并清理 Codex、OpenCode、Claude Code 与 Antigravity 中由 Orca 编排产生的子会话。Orca 内部托管的 Antigravity 会话仅供盘点。
+
+扫描先筛选派发消息，再用 Orca `worker-list` 核对唯一派发 ID、任务 ID 和双方独立提供的工作区路径。只统计 `sessions` 中已核实的记录。将 `unverified` 候选及原因单列，目录不可用、历史记录缺失、路径缺失或不一致、重复匹配时禁止清理。运行中或未确认退出的会话也禁止清理。实际清理前重新扫描，以最新核验和支持动作列表为准。
 
 - **按需扫描（方案 A）**：`python3 "$SKILL_DIR/scripts/sessions.py" scan [--agents codex,opencode,claude,antigravity] [--cwd 路径] [--older-than-hours 小时]`。先向用户展示扫描清单（按平台统计数量、任务摘要、时间与支持动作），等用户确认保留/归档/删除范围。
 - **本轮收尾扫描（方案 B）**：独立审计通过、准备交付用户验收时，可运行 `python3 "$SKILL_DIR/scripts/sessions.py" scan --dispatches ctx_xxx,ctx_yyy` 检查本轮是否产生外部子会话；若有，在验收汇报末尾询问用户是否归档或删除。

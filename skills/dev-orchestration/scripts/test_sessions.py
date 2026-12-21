@@ -134,6 +134,16 @@ def test_sessions():
             age_hours=72,
         )
 
+        prompt = ("You are working inside Orca, a multi-agent IDE. You are a dispatched worker."
+                  "\nTask ID: task_aaa111\nDispatch ID: ctx_aaa111")
+        write_codex("review.jsonl", "review", "The following is the Codex agent history\n" + prompt)
+        write_codex("example.jsonl", "example", "测试代码：" + prompt)
+        write_codex("partial.jsonl", "partial", prompt.split("Task ID:")[0])
+
+        with (codex_dir / "manual.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type":"event_msg", "payload":{
+                "type":"user_message", "message":prompt}}) + "\n")
+
         # Create Claude session: 1 settled worker, 1 manual chat
         claude_dir = root / ".claude" / "projects" / "-project-a"
         claude_dir.mkdir(parents=True)
@@ -177,17 +187,22 @@ def test_sessions():
             encoding="utf-8",
         )
 
+        for folder in (orca_agy_worker, global_agy_worker):
+            transcript = folder / "transcript_full.jsonl"
+            record = json.loads(transcript.read_text())
+            transcript.write_text(json.dumps(dict(record, cwd=str(proj))) + "\n")
+
         # Configure mock Orca and mock OpenCode states
         orca_state = root / "orca.json"
         orca_state.write_text(
             json.dumps({
                 "workers": [
-                    {"dispatchId": "ctx_aaa111", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_bbb222", "state": "running", "liveness": "alive", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_ccc333", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_ddd444", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_eee555", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_fff666", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
+                    {"dispatchId": "ctx_aaa111", "taskId": "task_aaa111", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
+                    {"dispatchId": "ctx_bbb222", "taskId": "task_bbb222", "state": "running", "liveness": "alive", "workspace": f"id::{proj}"},
+                    {"dispatchId": "ctx_ccc333", "taskId": "task_ccc333", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
+                    {"dispatchId": "ctx_ddd444", "taskId": "task_ddd444", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
+                    {"dispatchId": "ctx_eee555", "taskId": "task_eee555", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
+                    {"dispatchId": "ctx_fff666", "taskId": "task_fff666", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
                 ]
             }),
             encoding="utf-8",
@@ -199,11 +214,14 @@ def test_sessions():
                 "sessions": [
                     {
                         "meta": {"id": "ses_worker_1", "title": "UI 审查", "updated": now_ms - 5 * 3600 * 1000, "directory": str(proj)},
-                        "export": "You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Dispatch ID: ctx_ccc333 Task ID: task_ccc333",
+                        "export": json.dumps({"messages": [
+                            {"type": "model-switched"},
+                            {"type": "user", "text": prompt.replace("aaa111", "ccc333")},
+                        ]}),
                     },
                     {
                         "meta": {"id": "ses_manual_1", "title": "手聊会话", "updated": now_ms - 10 * 3600 * 1000, "directory": str(proj)},
-                        "export": "帮我解释这段代码",
+                        "export": json.dumps({"messages": [{"type":"user","text":"请解释"}, {"type":"assistant","text":prompt}]}),
                     },
                 ]
             }),
@@ -249,6 +267,28 @@ def test_sessions():
         assert targets["antigravity:orca:agy-orca-1"]["supported_actions"] == []
         assert targets["antigravity:orca:agy-orca-1"]["cwd"] == str(proj)
         assert targets["antigravity:agy-global-1"]["supported_actions"] == ["delete"]
+
+        assert scanned["unverified"] == []
+        original = orca_state.read_text()
+        workers = json.loads(original)["workers"]
+        target = "codex:01999999-0000-7000-8000-000000000001"
+        for first in [dict(workers[0], taskId="task_ffff"),
+                      dict(workers[0], workspace=f"id::{root}"), None]:
+            changed = workers[1:] if first is None else [first] + workers[1:]
+            orca_state.write_text(json.dumps({"workers": changed}))
+            result = json.loads(call("scan", "--agents", "codex"))
+            assert result["total"] == 1 and result["unverified"][0]["target"] == target
+            assert not result["unverified"][0]["supported_actions"]
+            call("clean", "--action", "delete", "--targets", target, "--execute", fail=True)
+        orca_state.write_text("{}")
+        assert json.loads(call("scan", "--agents", "codex"))["total"] == 0
+        call("clean", "--action", "delete", "--dispatches", "ctx_aaa111", "--execute", fail=True)
+        orca_state.write_text(original)
+        write_codex("copy.jsonl", "copied", prompt)
+        assert len(json.loads(call("scan", "--agents", "codex"))["unverified"]) == 2
+        call("clean", "--action", "delete", "--targets", target, "--execute", fail=True)
+        (codex_dir / "copy.jsonl").unlink()
+        assert not log_file.exists()
 
         # 2. Plan B dispatch-scoped scan returns only specified run's dispatches
         scoped = json.loads(call("scan", "--dispatches", "ctx_aaa111,ctx_ccc333"))
