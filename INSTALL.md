@@ -77,3 +77,10 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 - 省略 `prefixes` 或传入空数组时，仅允许 `models` 中明确标为 `true` 的型号。
 - 非空 `prefixes` 限定可用渠道，按区分大小写的完整前缀匹配。只有用户明确允许整个渠道时才设置。匹配的现有和未来型号均可用，单项 `false` 始终优先。前缀外的型号即使曾启用也不能派发。
 - 查看、派发、模型下架或重新上线不会修改文件。用户显式调整后，下一次派发校验也会读取最新授权。
+
+## 6. 跨平台编排对话管理
+
+多 Agent 编排会在 Codex、OpenCode 等外部客户端留下子会话记录，可通过 `python3 "$SKILL_DIR/scripts/sessions.py"` 按需扫描清理（方案 A）或在每轮编排交付后仅清理本轮子会话（方案 B）：
+
+- `scan` 只读扫描 Codex、OpenCode、Claude Code 与 Antigravity，精准匹配 Orca 派发标记，自动排除普通手动对话和运行中 worker；
+- `clean` 默认仅预演，须用户明确确认并加 `--execute` 才调用各平台官方命令（`codex archive/delete`、`opencode session delete`、`agy conversations clean`）执行；Orca 内部隔离托管的 Antigravity worker 仅做只读盘点，不硬删内部目录。

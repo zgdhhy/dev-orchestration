@@ -38,6 +38,7 @@
 | 仅预演方案 | 请用 dev-orchestration 预演，先拆解这次数据迁移，列出依赖、风险和验收条件，等我确认再执行。 |
 | 咨询参谋 | 请用 dev-orchestration 让参谋独立评估两种架构方案，指出最可能失败的假设和验证方法。 |
 | 并行开发 | 请用多智能体编排，先确定前后端接口契约，再并行实现。集成后由独立会话运行回归测试。 |
+| 清理对话 | 请用 dev-orchestration 扫描并清理编排在各平台产生的历史子对话，先给我看清单再确认。 |
 | 跳过编排 | 这次由你直接完成，不启动其他 Agent。 |
 
 ## 工作机制
@@ -74,9 +75,10 @@ Orca 自身的会话、任务历史及用户交付物由相应客户端或项目
 ```bash
 python3 -B skills/dev-orchestration/scripts/test_tasks.py
 python3 -B skills/dev-orchestration/scripts/test_plan.py
+python3 -B skills/dev-orchestration/scripts/test_sessions.py
 ```
 
-预期输出为 `isolated workflow OK` 和 `orca plan OK`。
+预期输出为 `isolated workflow OK`、`orca plan OK` 和 `session cleanup OK`。
 
 ---
 
@@ -102,6 +104,7 @@ python3 -B skills/dev-orchestration/scripts/test_plan.py
 | [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | Orca 编排运行手册、检查点恢复与独立审查门禁 |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 目录发现、本机授权管理与派发参数校验 |
 | [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 任务契约生成、写入冲突检查、即时审查校验 |
-| [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) | 离线自动化测试 |
+| [skills/dev-orchestration/scripts/sessions.py](skills/dev-orchestration/scripts/sessions.py) | 跨平台编排子会话只读扫描与安全归档/清理 |
+| [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) | 离线自动化测试 |
 
 本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`。每批调用在内存中复用目录，任务说明通过标准输入传递。中断后通过 Orca 的任务状态和对话上下文恢复。无法确认当前版本已通过时重新独立审查。

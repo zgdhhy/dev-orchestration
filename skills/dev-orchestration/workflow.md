@@ -50,3 +50,14 @@ python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"接口开发","domain":
 ```
 - `findings` 每项含 `severity` 和 `detail`，写明文件位置、复现步骤、影响、建议及责任任务。`P0` 严重数据或安全风险，`P1` 核心行为错误或违反验收，均阻断。`P2` 非关键改进，`P3` 建议，随报告披露。任何必测失败均不通过。缺项、无证据、环境阻塞为未验证，不能进入通过状态。格式错误或版本不符退回补报。工具只检查结构，主控必须核实证据真实性。
 - 修复时保留原失败用例，复跑该用例、相关回归和新版必测项，沿用两轮上限。环境阻塞不消耗返修轮次。通过后交给用户人工验收，列出实际证据、风险和验收步骤。
+
+### 跨平台编排对话清理
+
+使用 `python3 "$SKILL_DIR/scripts/sessions.py"` 扫描并清理 Codex、OpenCode、Claude Code 与 Antigravity 中由 Orca 编排产生的子会话（自动匹配 Orca 派发标记，跳过普通手聊对话与运行中 worker；Orca 内部隔离托管的 Antigravity 会话支持只读盘点，不硬删内部目录）。
+
+- **按需扫描（方案 A）**：`python3 "$SKILL_DIR/scripts/sessions.py" scan [--agents codex,opencode,claude,antigravity] [--cwd 路径] [--older-than-hours 小时]`。先向用户展示扫描清单（按平台统计数量、任务摘要、时间与支持动作），等用户确认保留/归档/删除范围。
+- **本轮收尾扫描（方案 B）**：独立审计通过、准备交付用户验收时，可运行 `python3 "$SKILL_DIR/scripts/sessions.py" scan --dispatches ctx_xxx,ctx_yyy` 检查本轮是否产生外部子会话；若有，在验收汇报末尾询问用户是否归档或删除。
+- **确认后清理**：默认预演不修改数据，经用户明确确认后加 `--execute` 执行：
+  - Codex 优先归档：`python3 "$SKILL_DIR/scripts/sessions.py" clean --action archive --targets codex:<id> --execute`（或 `--dispatches ...`）；需要彻底删除时用 `--action delete`。
+  - OpenCode / Claude 删除：`python3 "$SKILL_DIR/scripts/sessions.py" clean --action delete --targets opencode:<id> --execute`。
+  - 脚本会二次核验每个目标确为非活跃编排子会话，拒绝误操作普通对话或活跃 worker。
