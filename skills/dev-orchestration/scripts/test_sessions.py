@@ -74,7 +74,7 @@ sys.exit(0)
 def test_sessions():
     script = Path(__file__).resolve().with_name("sessions.py")
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         proj = root / "project-a"
         proj.mkdir()
         bin_dir = root / "bin"
