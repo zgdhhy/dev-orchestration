@@ -2,344 +2,272 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 
-
-MOCK_ORCA = """#!""" + sys.executable + """
+MOCK_ORCA = f"""#!{sys.executable}
 import json, os, sys
 from pathlib import Path
-
 args = sys.argv[1:]
 state = json.loads(Path(os.environ["MOCK_ORCA_STATE"]).read_text(encoding="utf-8"))
+if state.get("fail"):
+    sys.exit(1)
 if args[:2] == ["orchestration", "worker-list"]:
-    print(json.dumps({"ok": True, "result": {"workers": state["workers"]}}))
+    print(json.dumps({{"ok": True, "result": {{"workers": state["workers"]}}}}))
+    sys.exit(0)
+if args[:2] == ["orchestration", "worker-show"]:
+    did = args[args.index("--dispatch") + 1]
+    info = state.get("shows", {{}}).get(did)
+    if not info:
+        sys.exit(1)
+    print(json.dumps({{"ok": True, "result": info}}))
     sys.exit(0)
 sys.exit(1)
 """
 
-MOCK_CODEX = """#!""" + sys.executable + """
+MOCK_CODEX = f"""#!{sys.executable}
 import json, os, sys
 from pathlib import Path
-
-log_file = Path(os.environ["MOCK_LOG"])
-events = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
-events.append(["codex", *sys.argv[1:]])
-log_file.write_text(json.dumps(events), encoding="utf-8")
-sys.exit(0)
+log = Path(os.environ["MOCK_LOG"])
+ev = json.loads(log.read_text(encoding="utf-8")) if log.exists() else []
+ev.append(["codex", *sys.argv[1:]])
+log.write_text(json.dumps(ev), encoding="utf-8")
 """
 
-MOCK_OPENCODE = """#!""" + sys.executable + """
+MOCK_OPENCODE = f"""#!{sys.executable}
 import json, os, sys
 from pathlib import Path
-
 args = sys.argv[1:]
 state = json.loads(Path(os.environ["MOCK_OC_STATE"]).read_text(encoding="utf-8"))
-log_file = Path(os.environ["MOCK_LOG"])
 if args[:2] == ["session", "list"]:
     cwd = str(Path.cwd().resolve())
-    rows = [s["meta"] for s in state["sessions"] if s["meta"]["directory"] == cwd]
-    print(json.dumps(rows))
+    print(json.dumps([s["meta"] for s in state["sessions"] if s["meta"]["directory"] == cwd]))
     sys.exit(0)
-if args[:2] == ["session", "export"]:
-    sid = args[2]
-    for s in state["sessions"]:
-        if s["meta"]["id"] == sid:
-            print(s["export"])
-            sys.exit(0)
-    sys.exit(1)
 if args[:2] == ["session", "delete"]:
-    events = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
-    events.append(["opencode", *args])
-    log_file.write_text(json.dumps(events), encoding="utf-8")
+    log = Path(os.environ["MOCK_LOG"])
+    ev = json.loads(log.read_text(encoding="utf-8")) if log.exists() else []
+    ev.append(["opencode", *args])
+    log.write_text(json.dumps(ev), encoding="utf-8")
     sys.exit(0)
 sys.exit(1)
 """
 
-
-MOCK_AGY = """#!""" + sys.executable + """
+MOCK_AGY = f"""#!{sys.executable}
 import json, os, sys
 from pathlib import Path
-
-log_file = Path(os.environ["MOCK_LOG"])
-events = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
-events.append(["agy", *sys.argv[1:]])
-log_file.write_text(json.dumps(events), encoding="utf-8")
-sys.exit(0)
+log = Path(os.environ["MOCK_LOG"])
+ev = json.loads(log.read_text(encoding="utf-8")) if log.exists() else []
+ev.append(["agy", *sys.argv[1:]])
+log.write_text(json.dumps(ev), encoding="utf-8")
 """
+
+
+def _prompt(did, tid, goal=None):
+    body = f"You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\nTask ID: {tid}\nDispatch ID: {did}"
+    return body + (f'\n{{"goal":"{goal}"}}' if goal else "")
 
 
 def test_sessions():
     script = Path(__file__).resolve().with_name("sessions.py")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        proj = root / "project-a"
+        proj, bin_dir = root / "project-a", root / "bin"
         proj.mkdir()
-        bin_dir = root / "bin"
         bin_dir.mkdir()
-
-        for name, content in [
-            ("mock-orca", MOCK_ORCA),
-            ("codex", MOCK_CODEX),
-            ("opencode", MOCK_OPENCODE),
-            ("agy", MOCK_AGY),
-        ]:
+        for name, code in [("mock-orca", MOCK_ORCA), ("codex", MOCK_CODEX), ("opencode", MOCK_OPENCODE), ("agy", MOCK_AGY)]:
             p = bin_dir / name
-            p.write_text(content, encoding="utf-8")
+            p.write_text(code, encoding="utf-8")
             p.chmod(0o700)
 
-        # Create Codex sessions: 1 settled worker, 1 active worker, 1 manual user chat (with AGENTS.md injection!)
-        codex_dir = root / ".codex" / "sessions" / "2026" / "12" / "21"
-        codex_dir.mkdir(parents=True)
+        now_s, now_ms = int(time.time()), int(time.time() * 1000)
 
-        def write_codex(fname, sid, user_msg, age_hours=0):
-            p = codex_dir / fname
-            lines = [
-                json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": str(proj)}}),
-                json.dumps({
-                    "type": "response_item",
-                    "payload": {
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": "# AGENTS.md instructions Dispatch ID dev-orchestration"}],
-                    },
-                }),
-                json.dumps({
-                    "type": "response_item",
-                    "payload": {"role": "user", "content": [{"type": "input_text", "text": user_msg}]},
-                }),
-            ]
-            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            if age_hours:
-                ts = time.time() - age_hours * 3600
-                os.utime(p, (ts, ts))
+        # 1. Codex: rollout file + state_6.sqlite (active, settled, aged-out, archived)
+        cx_settled = "01999999-0000-7000-8000-000000000001"
+        cx_active = "01999999-0000-7000-8000-000000000002"
+        cx_old = "01999999-0000-7000-8000-000000000003"
+        cx_ghost = "01999999-0000-7000-8000-000000000099"
+        (root / ".codex" / "sessions" / "2026" / "12" / "22").mkdir(parents=True)
+        (root / ".codex" / "sessions" / "2026" / "12" / "22" / f"rollout-{cx_settled}.jsonl").write_text("{}\n", encoding="utf-8")
+        conn = sqlite3.connect(root / ".codex" / "state_6.sqlite")
+        conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER)")
+        conn.executemany("INSERT INTO threads VALUES (?, ?)", [(cx_settled, 0), (cx_active, 0), (cx_old, 0)])
+        conn.commit()
+        conn.close()
 
-        write_codex(
-            "settled.jsonl",
-            "01999999-0000-7000-8000-000000000001",
-            'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\nTask ID: task_aaa111\nDispatch ID: ctx_aaa111\n{"goal":"实现接口"}',
-            age_hours=48,
-        )
-        write_codex(
-            "active.jsonl",
-            "01999999-0000-7000-8000-000000000002",
-            "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\nTask ID: task_bbb222\nDispatch ID: ctx_bbb222",
-            age_hours=1,
-        )
-        write_codex(
-            "manual.jsonl",
-            "01999999-0000-7000-8000-000000000003",
-            "你好，帮我看看这个项目怎么优化",
-            age_hours=72,
-        )
-
-        prompt = ("You are working inside Orca, a multi-agent IDE. You are a dispatched worker."
-                  "\nTask ID: task_aaa111\nDispatch ID: ctx_aaa111")
-        write_codex("review.jsonl", "review", "The following is the Codex agent history\n" + prompt)
-        write_codex("example.jsonl", "example", "测试代码：" + prompt)
-        write_codex("partial.jsonl", "partial", prompt.split("Task ID:")[0])
-
-        with (codex_dir / "manual.jsonl").open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"type":"event_msg", "payload":{
-                "type":"user_message", "message":prompt}}) + "\n")
-
-        # Create Claude session: 1 settled worker, 1 manual chat
+        # 2. Claude Code
         claude_dir = root / ".claude" / "projects" / "-project-a"
         claude_dir.mkdir(parents=True)
-        claude_worker = claude_dir / "cl-worker-1.jsonl"
-        claude_worker.write_text(
-            json.dumps({
-                "sessionId": "cl-worker-1",
-                "cwd": str(proj),
-                "message": {
-                    "role": "user",
-                    "content": "You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Dispatch ID: ctx_ddd444 Task ID: task_ddd444",
-                },
-            }) + "\n",
-            encoding="utf-8",
-        )
-        claude_manual = claude_dir / "cl-manual-1.jsonl"
-        claude_manual.write_text(
-            json.dumps({
-                "sessionId": "cl-manual-1",
-                "cwd": str(proj),
-                "message": {"role": "user", "content": "请帮我写一段文档"},
-            }) + "\n",
-            encoding="utf-8",
-        )
+        claude_worker = claude_dir / "cl-1.jsonl"
+        claude_worker.write_text("{}\n", encoding="utf-8")
+        claude_manual = claude_dir / "cl-man.jsonl"
+        claude_manual.write_text("{}\n", encoding="utf-8")
 
-        # Create Antigravity sessions: 1 Orca-isolated worker (read-only), 1 Orca-isolated manual chat, 1 global agy worker (cleanable)
-        orca_agy_worker = root / ".config" / "orca" / "agy-sessions" / "sesshash1" / "brain" / "agy-orca-1" / ".system_generated" / "logs"
-        orca_agy_worker.mkdir(parents=True)
-        (orca_agy_worker / "transcript_full.jsonl").write_text(
-            '{"text":"You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Dispatch ID: ctx_eee555 Task ID: task_eee555 \\"goal\\": \\"独立审计\\" "}\n',
-            encoding="utf-8",
-        )
-        orca_agy_manual = root / ".config" / "orca" / "agy-sessions" / "sesshash2" / "brain" / "agy-manual-1" / ".system_generated" / "logs"
-        orca_agy_manual.mkdir(parents=True)
-        (orca_agy_manual / "transcript_full.jsonl").write_text('{"text":"普通对话"}\n', encoding="utf-8")
+        # 3. Antigravity: exclusive Orca dir (empty transcript = crashed worker), shared Orca dir, global agy
+        orca_agy = root / ".config" / "orca" / "agy-sessions" / "sess1"
+        scratch1 = root / ".config" / "orca" / "chat-scratch" / "sess1"
+        (orca_agy / "brain" / "agy-orca-1").mkdir(parents=True)
+        scratch1.mkdir(parents=True)
 
-        global_agy_worker = root / ".gemini" / "antigravity" / "brain" / "agy-global-1" / ".system_generated" / "logs"
-        global_agy_worker.mkdir(parents=True)
-        (global_agy_worker / "transcript_full.jsonl").write_text(
-            '{"text":"You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Dispatch ID: ctx_fff666 Task ID: task_fff666"}\n',
-            encoding="utf-8",
-        )
+        shared_agy = root / ".config" / "orca" / "agy-sessions" / "sess_shared"
+        (shared_agy / "brain" / "agy-sw").mkdir(parents=True)
+        (shared_agy / "brain" / "agy-keep").mkdir(parents=True)
+        (shared_agy / "conversations").mkdir(parents=True)
+        (shared_agy / "conversations" / "agy-sw.db").write_text("w", encoding="utf-8")
+        (shared_agy / "conversations" / "agy-keep.db").write_text("k", encoding="utf-8")
 
-        for folder in (orca_agy_worker, global_agy_worker):
-            transcript = folder / "transcript_full.jsonl"
-            record = json.loads(transcript.read_text())
-            transcript.write_text(json.dumps(dict(record, cwd=str(proj))) + "\n")
+        (root / ".gemini" / "antigravity" / "brain" / "agy-g1").mkdir(parents=True)
 
-        # Configure mock Orca and mock OpenCode states
+        # 4. Orca agent-session-domain.db (with dict providerConversationTitle, octet_length index, open tab, manual quoting worker)
+        orca_root = root / ".config" / "orca"
+        orca_db = orca_root / "agent-session-domain.db"
+        rt_dir = orca_root / "agent-session-runtimes"
+        rt_dir.mkdir(parents=True, exist_ok=True)
+        (rt_dir / "orca-cx-1.json").write_text("{}", encoding="utf-8")
+        (rt_dir / "orca-man.json").write_text("{}", encoding="utf-8")
+
+        c = sqlite3.connect(orca_db)
+        c.execute("CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT)")
+        c.execute("CREATE TABLE agent_session_tabs (tab_id TEXT PRIMARY KEY, session_id TEXT, position INTEGER)")
+        c.execute("CREATE TABLE journal_items (session_id TEXT, epoch INTEGER, item_id TEXT, ordinal INTEGER, sequence INTEGER, sequence_index INTEGER, kind TEXT, message_role TEXT, payload_json TEXT)")
+        c.execute("CREATE TABLE journal_queue_cards (session_id TEXT, epoch INTEGER, message_id TEXT, payload_json TEXT)")
+        if sqlite3.sqlite_version_info < (3, 43, 0):
+            c.create_function("octet_length", 1, lambda v: None if v is None else len(str(v).encode("utf-8")), deterministic=True)
+        c.execute("CREATE INDEX idx_qc ON journal_queue_cards(session_id, epoch, message_id, octet_length(payload_json))")
+
+        def add_rec(sid, provider, chain, title="任务", first=None, second=None, opened=False):
+            rec = {
+                "sessionId": sid, "provider": provider, "launchDirectory": str(proj),
+                "updatedAt": now_ms, "providerHandleChain": chain,
+                "providerConversationTitle": {"providerSessionId": sid, "title": title},
+            }
+            c.execute("INSERT INTO agent_session_records VALUES (?, ?)", (sid, json.dumps(rec)))
+            if first:
+                c.execute("INSERT INTO journal_items VALUES (?, 1, 'i1', 1, 1, 0, 'message', 'user', ?)", (sid, json.dumps({"body": {"role": "user", "blocks": [{"type": "text", "text": first}]}})))
+            if second:
+                c.execute("INSERT INTO journal_items VALUES (?, 1, 'i2', 2, 2, 0, 'message', 'user', ?)", (sid, json.dumps({"body": {"role": "user", "blocks": [{"type": "text", "text": second}]}})))
+            if opened:
+                c.execute("INSERT INTO agent_session_tabs VALUES (?, ?, 0)", (f"t-{sid}", sid))
+
+        # Online lineage workers (no English prompt required; tests dict title, empty transcript, ghost filter)
+        add_rec("orca-cx-1", "codex", [{"handle": {"provider": "codex", "threadId": cx_settled}, "codexRolloutSuffix": f"2026/12/22/rollout-{cx_settled}.jsonl"}], "Codex 已完成", first=_prompt("ctx_aaa111", "task_aaa111"))
+        add_rec("orca-cx-2", "codex", [{"handle": {"provider": "codex", "threadId": cx_active}}], "Codex 运行中")
+        add_rec("orca-oc-1", "opencode", [{"handle": {"transport": "acp", "agent": "opencode", "nativeId": "ses_w1"}}], "OpenCode 任务")
+        add_rec("orca-cl-1", "claude", [{"handle": {"transport": "acp", "agent": "claude", "nativeId": "cl-1"}}], "Claude 任务")
+        add_rec("orca-ag-1", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-orca-1"}}], "Antigravity 秒退")
+        add_rec("orca-ag-sw", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-sw"}}], "Antigravity 共享目录")
+        add_rec("orca-ag-g1", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-g1"}}], "Antigravity 全局")
+        add_rec("orca-ghost", "codex", [{"handle": {"provider": "codex", "threadId": cx_ghost}}], "底层已删幽灵")
+        add_rec("orca-open", "antigravity", [], "打开中标签页", first=_prompt("ctx_888bbb", "task_888bbb"), opened=True)
+        # Aged-out historical worker (not in worker-list -> domain fallback resolves BOTH orca + codex!)
+        add_rec("orca-old", "codex", [{"handle": {"provider": "codex", "threadId": cx_old}}], "历史旧任务", first=_prompt("ctx_010101", "task_010101", "历史旧任务"))
+        # Normal manual chat whose 2nd turn quotes a worker prompt must NEVER match
+        add_rec("orca-man", "antigravity", [], "普通聊天", first="你好", second=_prompt("ctx_aaa111", "task_aaa111"))
+        c.execute("INSERT INTO journal_queue_cards VALUES ('orca-cx-1', 1, 'm1', '{\"body\":\"ok\"}')")
+        c.commit()
+        c.close()
+
+        # 5. Mock Orca & OpenCode states + live lock
         orca_state = root / "orca.json"
-        orca_state.write_text(
-            json.dumps({
-                "workers": [
-                    {"dispatchId": "ctx_aaa111", "taskId": "task_aaa111", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_bbb222", "taskId": "task_bbb222", "state": "running", "liveness": "alive", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_ccc333", "taskId": "task_ccc333", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_ddd444", "taskId": "task_ddd444", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_eee555", "taskId": "task_eee555", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                    {"dispatchId": "ctx_fff666", "taskId": "task_fff666", "state": "succeeded", "liveness": "exited", "workspace": f"id::{proj}"},
-                ]
-            }),
-            encoding="utf-8",
-        )
+        orca_state.write_text(json.dumps({
+            "workers": [
+                {"dispatchId": "ctx_aaa111", "taskId": "task_aaa111", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_bbb222", "taskId": "task_bbb222", "state": "running", "liveness": "alive"},
+                {"dispatchId": "ctx_ccc333", "taskId": "task_ccc333", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_ddd444", "taskId": "task_ddd444", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_eee555", "taskId": "task_eee555", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_777888", "taskId": "task_777888", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_fff666", "taskId": "task_fff666", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_999000", "taskId": "task_999000", "state": "succeeded", "liveness": "exited"},
+                {"dispatchId": "ctx_888bbb", "taskId": "task_888bbb", "state": "succeeded", "liveness": "exited"},
+            ],
+            "shows": {
+                "ctx_aaa111": {"dispatch": {"taskId": "task_aaa111"}, "worker": {"effects": [{"sessionId": "orca-cx-1"}]}},
+                "ctx_bbb222": {"dispatch": {"taskId": "task_bbb222"}, "worker": {"effects": [{"sessionId": "orca-cx-2"}]}},
+                "ctx_ccc333": {"dispatch": {"taskId": "task_ccc333"}, "worker": {"effects": [{"sessionId": "orca-oc-1"}]}},
+                "ctx_ddd444": {"dispatch": {"taskId": "task_ddd444"}, "worker": {"effects": [{"sessionId": "orca-cl-1"}]}},
+                "ctx_eee555": {"dispatch": {"taskId": "task_eee555"}, "worker": {"effects": [{"sessionId": "orca-ag-1"}]}},
+                "ctx_777888": {"dispatch": {"taskId": "task_777888"}, "worker": {"effects": [{"sessionId": "orca-ag-sw"}]}},
+                "ctx_fff666": {"dispatch": {"taskId": "task_fff666"}, "worker": {"effects": [{"sessionId": "orca-ag-g1"}]}},
+                "ctx_999000": {"dispatch": {"taskId": "task_999000"}, "worker": {"effects": [{"sessionId": "orca-ghost"}]}},
+                "ctx_888bbb": {"dispatch": {"taskId": "task_888bbb"}, "worker": {"effects": [{"sessionId": "orca-open"}]}},
+            },
+        }), encoding="utf-8")
         oc_state = root / "oc.json"
-        now_ms = int(time.time() * 1000)
-        oc_state.write_text(
-            json.dumps({
-                "sessions": [
-                    {
-                        "meta": {"id": "ses_worker_1", "title": "UI 审查", "updated": now_ms - 5 * 3600 * 1000, "directory": str(proj)},
-                        "export": json.dumps({"messages": [
-                            {"type": "model-switched"},
-                            {"type": "user", "text": prompt.replace("aaa111", "ccc333")},
-                        ]}),
-                    },
-                    {
-                        "meta": {"id": "ses_manual_1", "title": "手聊会话", "updated": now_ms - 10 * 3600 * 1000, "directory": str(proj)},
-                        "export": json.dumps({"messages": [{"type":"user","text":"请解释"}, {"type":"assistant","text":prompt}]}),
-                    },
-                ]
-            }),
-            encoding="utf-8",
-        )
+        oc_state.write_text(json.dumps({"sessions": [
+            {"meta": {"id": "ses_w1", "title": "UI", "updated": now_ms, "directory": str(proj)}},
+            {"meta": {"id": "ses_man", "title": "手聊", "updated": now_ms, "directory": str(proj)}},
+        ]}), encoding="utf-8")
+        lock = orca_root / "orcad.lock"
+        lock.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
         log_file = root / "actions.json"
 
-        env = dict(
-            HOME=str(root),
-            PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
-            ORCA_CLI_COMMAND=str(bin_dir / "mock-orca"),
-            MOCK_ORCA_STATE=str(orca_state),
-            MOCK_OC_STATE=str(oc_state),
-            MOCK_LOG=str(log_file),
-            LANG="C.UTF-8",
-        )
+        env = dict(HOME=str(root), PATH=f"{bin_dir}:{os.environ.get('PATH', '')}", ORCA_CLI_COMMAND=str(bin_dir / "mock-orca"),
+                   MOCK_ORCA_STATE=str(orca_state), MOCK_OC_STATE=str(oc_state), MOCK_LOG=str(log_file), LANG="C.UTF-8")
 
         def call(*args, fail=False):
-            proc = subprocess.run(
-                [sys.executable, "-B", str(script), *args],
-                cwd=str(proj),
-                env=env,
-                text=True,
-                capture_output=True,
-            )
-            assert bool(proc.returncode) == fail, f"args={args}\nstdout={proc.stdout}\nstderr={proc.stderr}"
-            return proc.stdout
+            p = subprocess.run([sys.executable, "-B", str(script), *args], cwd=str(proj), env=env, text=True, capture_output=True)
+            assert bool(p.returncode) == fail, f"args={args}\nstdout={p.stdout}\nstderr={p.stderr}"
+            return p.stdout
 
-        # 1. Plan A full scan finds ONLY dispatched worker sessions across all 4 platforms (excludes all manual chats!)
-        scanned = json.loads(call("scan"))
-        targets = {s["target"]: s for s in scanned["sessions"]}
-        assert set(targets) == {
-            "codex:01999999-0000-7000-8000-000000000001",
-            "codex:01999999-0000-7000-8000-000000000002",
-            "opencode:ses_worker_1",
-            "claude:cl-worker-1",
-            "antigravity:orca:agy-orca-1",
-            "antigravity:agy-global-1",
+        # Full scan: resolves all 5 platforms via lineage, ignores ghost & manual, separates aged-out via domain fallback
+        sc = json.loads(call("scan"))
+        verified = {s["target"]: s for s in sc["sessions"]}
+        assert set(verified) == {
+            f"codex:{cx_settled}", f"codex:{cx_active}", "opencode:ses_w1", "claude:cl-1",
+            "antigravity:orca:agy-orca-1", "antigravity:orca:agy-sw", "antigravity:agy-g1",
+            "orca:orca-cx-1", "orca:orca-cx-2", "orca:orca-oc-1", "orca:orca-cl-1",
+            "orca:orca-ag-1", "orca:orca-ag-sw", "orca:orca-ag-g1", "orca:orca-ghost", "orca:orca-open",
         }
-        assert targets["codex:01999999-0000-7000-8000-000000000001"]["active"] is False
-        assert targets["codex:01999999-0000-7000-8000-000000000002"]["active"] is True
-        assert targets["codex:01999999-0000-7000-8000-000000000001"]["title"] == "实现接口"
-        assert targets["antigravity:orca:agy-orca-1"]["supported_actions"] == []
-        assert targets["antigravity:orca:agy-orca-1"]["cwd"] == str(proj)
-        assert targets["antigravity:agy-global-1"]["supported_actions"] == ["delete"]
+        assert f"codex:{cx_ghost}" not in verified
+        assert verified[f"codex:{cx_active}"]["status"] == "active"
+        assert verified["orca:orca-open"]["status"] == "active"
+        assert verified["orca:orca-ag-1"]["title"] == "Antigravity 秒退"
+        assert {u["target"] for u in sc["unverified"]} == {"orca:orca-old", f"codex:{cx_old}"}
 
-        assert scanned["unverified"] == []
-        original = orca_state.read_text()
-        workers = json.loads(original)["workers"]
-        target = "codex:01999999-0000-7000-8000-000000000001"
-        for first in [dict(workers[0], taskId="task_ffff"),
-                      dict(workers[0], workspace=f"id::{root}"), None]:
-            changed = workers[1:] if first is None else [first] + workers[1:]
-            orca_state.write_text(json.dumps({"workers": changed}))
-            result = json.loads(call("scan", "--agents", "codex"))
-            assert result["total"] == 1 and result["unverified"][0]["target"] == target
-            assert not result["unverified"][0]["supported_actions"]
-            call("clean", "--action", "delete", "--targets", target, "--execute", fail=True)
-        orca_state.write_text("{}")
-        assert json.loads(call("scan", "--agents", "codex"))["total"] == 0
-        call("clean", "--action", "delete", "--dispatches", "ctx_aaa111", "--execute", fail=True)
-        orca_state.write_text(original)
-        write_codex("copy.jsonl", "copied", prompt)
-        assert len(json.loads(call("scan", "--agents", "codex"))["unverified"]) == 2
-        call("clean", "--action", "delete", "--targets", target, "--execute", fail=True)
-        (codex_dir / "copy.jsonl").unlink()
+        # Safety guards: refuse manual, active, unverified without flag, live Orca DB write, non-codex archive, current scratch
+        call("clean", "--targets", "orca:orca-man", "--execute", fail=True)
+        call("clean", "--targets", f"codex:{cx_active}", "--execute", fail=True)
+        call("clean", "--targets", f"codex:{cx_old}", "--execute", fail=True)
+        call("clean", "--agents", "orca", "--execute", fail=True)
+        call("clean", "--targets", "opencode:ses_w1", "--archive", "--execute", fail=True)
+        env["ORCA_CHAT_SCRATCH_DIR"] = str(scratch1)
+        call("clean", "--targets", "antigravity:orca:agy-orca-1", "--execute", fail=True)
+        del env["ORCA_CHAT_SCRATCH_DIR"]
         assert not log_file.exists()
 
-        # 2. Plan B dispatch-scoped scan returns only specified run's dispatches
-        scoped = json.loads(call("scan", "--dispatches", "ctx_aaa111,ctx_ccc333"))
-        assert {s["target"] for s in scoped["sessions"]} == {
-            "codex:01999999-0000-7000-8000-000000000001",
-            "opencode:ses_worker_1",
-        }
-
-        # 3. Age filter works
-        old_only = json.loads(call("scan", "--older-than-hours", "24"))
-        assert [s["target"] for s in old_only["sessions"]] == ["codex:01999999-0000-7000-8000-000000000001"]
-
-        # 4. Safety guards: reject manual session, active worker, unsupported archive on opencode, read-only Orca-managed Antigravity
-        call("clean", "--action", "delete", "--targets", "codex:01999999-0000-7000-8000-000000000003", fail=True)
-        call("clean", "--action", "delete", "--targets", "opencode:ses_manual_1", fail=True)
-        call("clean", "--action", "archive", "--targets", "codex:01999999-0000-7000-8000-000000000002", fail=True)
-        call("clean", "--action", "archive", "--targets", "opencode:ses_worker_1", fail=True)
-        call("clean", "--action", "delete", "--targets", "antigravity:orca:agy-orca-1", fail=True)
+        # Dry-run never mutates
+        dry = json.loads(call("clean", "--agents", "codex", "--archive"))
+        assert dry["execute"] is False and [r["target"] for r in dry["results"]] == [f"codex:{cx_settled}"]
         assert not log_file.exists()
 
-        # 5. Dry-run never mutates anything
-        dry = json.loads(call("clean", "--action", "archive", "--dispatches", "ctx_aaa111"))
-        assert dry["execute"] is False and dry["results"][0]["status"] == "dry_run"
-        assert not log_file.exists()
-
-        # 6. Execute archive on Codex, delete on OpenCode, delete on Claude (and verify codex delete uses --force)
-        res1 = json.loads(call("clean", "--action", "archive", "--dispatches", "ctx_aaa111", "--execute"))
-        assert res1["results"][0]["status"] == "ok"
-        res1_del = json.loads(call("clean", "--action", "delete", "--dispatches", "ctx_aaa111", "--execute"))
-        assert res1_del["results"][0]["status"] == "ok"
-        res2 = json.loads(
-            call(
-                "clean",
-                "--action",
-                "delete",
-                "--targets",
-                "opencode:ses_worker_1,claude:cl-worker-1,antigravity:agy-global-1",
-                "--execute",
-            )
-        )
-        assert [r["status"] for r in res2["results"]] == ["ok", "ok", "ok"]
+        # Online full clean deletes settled CLI workers across all 4 CLIs, skips Orca DB with hint
+        res = json.loads(call("clean", "--execute"))
+        assert res["skipped_orca"] == 7 and all(r["status"] == "ok" for r in res["results"])
         assert not claude_worker.exists() and claude_manual.exists()
-        events = json.loads(log_file.read_text(encoding="utf-8"))
-        assert events == [
-            ["codex", "archive", "01999999-0000-7000-8000-000000000001"],
-            ["codex", "delete", "--force", "01999999-0000-7000-8000-000000000001"],
-            ["opencode", "session", "delete", "ses_worker_1"],
-            ["agy", "conversations", "clean", "--yes", "agy-global-1"],
-        ]
+        assert not orca_agy.exists() and not scratch1.exists()
+        assert shared_agy.exists() and not (shared_agy / "brain" / "agy-sw").exists() and (shared_agy / "brain" / "agy-keep").exists()
 
-        # 7. Dispatched worker recursion guard
+        # --include-unverified cleans aged-out codex-old, but still blocks when Orca registry is broken while running
+        res_old = json.loads(call("clean", "--targets", f"codex:{cx_old}", "--include-unverified", "--execute"))
+        assert res_old["results"][0]["status"] == "ok"
+        orca_state.write_text(json.dumps({"fail": True}))
+        call("clean", "--agents", "codex", "--include-unverified", "--execute", fail=True)
+
+        # Offline Orca DB clean: after Orca stops, clean --agents orca --execute backs up and deletes domain workers, keeping open tab & manual chat
+        lock.unlink()
+        res_orca = json.loads(call("clean", "--agents", "orca", "--execute"))
+        assert {r["target"] for r in res_orca["results"]} == {"orca:orca-cx-1", "orca:orca-old"}
+        assert Path(res_orca["backups"][0]).is_file()
+        assert not (rt_dir / "orca-cx-1.json").exists() and (rt_dir / "orca-man.json").exists()
+        c = sqlite3.connect(orca_db)
+        rem = {r[0] for r in c.execute("SELECT session_id FROM agent_session_records").fetchall()}
+        c.close()
+        assert "orca-cx-1" not in rem and "orca-old" not in rem and {"orca-open", "orca-man"} <= rem
+
+        # Recursion guard
         env["DEV_ORCHESTRATION_WORKER"] = "1"
         call("scan", fail=True)
 

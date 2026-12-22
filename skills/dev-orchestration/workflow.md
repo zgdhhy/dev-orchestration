@@ -53,13 +53,9 @@ python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"接口开发","domain":
 
 ### 跨平台编排对话清理
 
-使用 `python3 "$SKILL_DIR/scripts/sessions.py"` 扫描并清理 Codex、OpenCode、Claude Code 与 Antigravity 中由 Orca 编排产生的子会话。Orca 内部托管的 Antigravity 会话仅供盘点。
+使用 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex（`.jsonl` 与 `state_*.sqlite`）、OpenCode、Claude Code、Antigravity 与 Orca 历史库（`agent-session-domain.db`）的编排子会话：
 
-扫描先筛选派发消息，再用 Orca `worker-list` 核对唯一派发 ID、任务 ID 和双方独立提供的工作区路径。只统计 `sessions` 中已核实的记录。将 `unverified` 候选及原因单列，目录不可用、历史记录缺失、路径缺失或不一致、重复匹配时禁止清理。运行中或未确认退出的会话也禁止清理。实际清理前重新扫描，以最新核验和支持动作列表为准。
-
-- **按需扫描（方案 A）**：`python3 "$SKILL_DIR/scripts/sessions.py" scan [--agents codex,opencode,claude,antigravity] [--cwd 路径] [--older-than-hours 小时]`。先向用户展示扫描清单（按平台统计数量、任务摘要、时间与支持动作），等用户确认保留/归档/删除范围。
-- **本轮收尾扫描（方案 B）**：独立审计通过、准备交付用户验收时，可运行 `python3 "$SKILL_DIR/scripts/sessions.py" scan --dispatches ctx_xxx,ctx_yyy` 检查本轮是否产生外部子会话；若有，在验收汇报末尾询问用户是否归档或删除。
-- **确认后清理**：默认预演不修改数据，经用户明确确认后加 `--execute` 执行：
-  - Codex 优先归档：`python3 "$SKILL_DIR/scripts/sessions.py" clean --action archive --targets codex:<id> --execute`（或 `--dispatches ...`）；需要彻底删除时用 `--action delete`。
-  - OpenCode / Claude 删除：`python3 "$SKILL_DIR/scripts/sessions.py" clean --action delete --targets opencode:<id> --execute`。
-  - 脚本会二次核验每个目标确为非活跃编排子会话，拒绝误操作普通对话或活跃 worker。
+- **扫描预览**：`python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]`。基于 Orca 调度血缘（`worker-show` → `agent-session-domain.db` 的 `providerHandleChain`）直接定位各平台底层原生 ID（`source: "lineage"`），并对未在派发列表中的历史/离线记录读取域库首轮消息兜底（`source: "domain"`），自动区分已核验（`ready`）、运行中/打开中（`active`）与缺失派发记录的旧会话（`unverified`）。
+- **确认后清理**：默认预演，经用户确认后加 `--execute` 执行：
+  - 一键清理已结束的底层子会话：`python3 -B "$SKILL_DIR/scripts/sessions.py" clean --execute`（可用 `--dispatches` 仅清本轮、`--archive` 仅归档 Codex、`--include-unverified` 经确认后一并清理旧记录）。
+  - 清理 Orca 历史面板记录：Orca 运行中会自动跳过并提示；完全退出 Orca 后执行 `python3 -B "$SKILL_DIR/scripts/sessions.py" clean --agents orca --execute`（自动备份后原子删除）。

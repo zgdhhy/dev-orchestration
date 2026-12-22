@@ -1,4 +1,4 @@
-"""Scan and safely archive/delete Orca-dispatched worker conversations across agent CLIs."""
+"""Scan and safely clean Orca-dispatched worker conversations via Orca lineage + domain DB."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -8,657 +8,509 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 
 MARKER = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker."
 DISPATCH_RE = re.compile(r"\bctx_[a-f0-9]+\b")
 TASK_RE = re.compile(r"\btask_[a-f0-9]+\b")
+PANE_SID_RE = re.compile(r"structured-agent-session-([0-9a-f-]+)")
+UUID_JSONL_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$")
 ACTIVE_STATES = {"starting", "running", "waiting", "queued", "pending"}
+ALL_AGENTS = ("codex", "opencode", "claude", "antigravity", "orca")
 
 
-def _resolve_orca_cli(explicit=None):
-    return explicit or os.getenv("ORCA_CLI_COMMAND") or shutil.which("orca-ide")
-
-
-def _orca_worker_index(cli=None):
-    """Index unique Orca dispatches. None means the registry was unavailable."""
-    path = _resolve_orca_cli(cli)
-    if not path:
-        return set(), set(), None
-    try:
-        proc = subprocess.run(
-            [path, "orchestration", "worker-list", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        body = json.loads(proc.stdout) if proc.stdout.strip() else {}
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return set(), set(), None
-    if proc.returncode != 0 or not isinstance(body, dict) or not body.get("ok"):
-        return set(), set(), None
-
-    active = set()
-    workspaces = set()
-    records = {}
-    result = body.get("result")
-    if not isinstance(result, dict) or not isinstance(result.get("workers"), list):
-        return set(), set(), None
-    workers = result["workers"]
-    for item in workers:
-        if not isinstance(item, dict):
-            continue
-        did = item.get("dispatchId")
-        if not isinstance(did, str) or not did:
-            continue
-        records[did] = None if did in records else item
-        liveness = (item.get("liveness") or "").lower()
-        state = (item.get("state") or "").lower()
-        if liveness != "exited" or not state or state in ACTIVE_STATES:
-            active.add(did)
-        ws = item.get("workspace") or ""
-        if "::" in ws:
-            ws_path = ws.split("::", 1)[1]
-            item["project_path"] = ws_path
-            if Path(ws_path).is_absolute() and Path(ws_path).is_dir():
-                workspaces.add(ws_path)
-    return active, workspaces, records
-
-
-def _extract_ids(text):
-    dm = DISPATCH_RE.search(text)
-    tm = TASK_RE.search(text)
-    return (dm.group(0) if dm else None), (tm.group(0) if tm else None)
+def _norm_ts(raw):
+    v = float(raw or 0)
+    return v / 1000.0 if v > 1e12 else v
 
 
 def _iso_utc(ts):
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts and ts > 0 else None
 
 
-def _extract_task_hint(text):
-    goal = re.search(r'"goal"\s*:\s*"([^"]+)"', text)
-    if goal:
-        return goal.group(1)[:80]
-    role = re.search(r'"role"\s*:\s*"([^"]+)"', text)
-    if role:
-        return role.group(1)[:80]
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith(("You are working inside Orca", "Task ID:", "Dispatch ID:")):
-            return stripped[:80]
+def _extract_ids(text):
+    if not isinstance(text, str):
+        return None, None
+    dm, tm = DISPATCH_RE.search(text), TASK_RE.search(text)
+    return (dm.group(0) if dm else None), (tm.group(0) if tm else None)
+
+
+def _worker_prompt(text):
+    if not isinstance(text, str):
+        return False
+    head = text.lstrip()
+    if head.startswith("<USER_REQUEST>"):
+        head = head[len("<USER_REQUEST>"):].lstrip()
+    return head.startswith(MARKER) and all(_extract_ids(head))
+
+
+def _record_title(rec, text=""):
+    if isinstance(text, str) and text:
+        m = re.search(r'"(?:goal|role)"\s*:\s*"([^"]+)"', text)
+        if m:
+            return m.group(1)[:80]
+    for raw in (rec.get("providerConversationTitle"), rec.get("conversationName")):
+        val = raw.get("title") if isinstance(raw, dict) else raw
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:80]
     return "Orca dispatched worker"
 
 
-def worker_prompt(text):
-    if not isinstance(text, str):
-        return False
-    header = text.lstrip()
-    return header.startswith(MARKER) and all(_extract_ids(header))
+def _record_cwd(rec):
+    for raw in (rec.get("launchDirectory"), (rec.get("location") or {}).get("workspaceId")):
+        if isinstance(raw, str) and raw:
+            p = raw.split("::", 1)[1] if "::" in raw else raw
+            if Path(p).is_absolute():
+                return p
+    return None
 
 
-def opencode_prompt(raw):
+def _run_json(cmd, cwd=None, timeout=15):
     try:
-        data = json.loads(raw)
-    except ValueError:
-        return raw if worker_prompt(raw) else None
-    if not isinstance(data, dict):
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    for msg in data.get("messages") or []:
-        if not isinstance(msg, dict):
+
+
+def _run_cmd(cmd, entry, cwd=None):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=30)
+    entry["status"] = "ok" if p.returncode == 0 else "failed"
+    if p.returncode != 0:
+        entry["error"] = (p.stderr or p.stdout).strip()[:200]
+
+
+def _orca_running_pid(orca_root=None):
+    root = Path(orca_root) if orca_root else (Path.home() / ".config" / "orca")
+    pids = []
+    for path, parse in (
+        (root / "orcad.lock", lambda p: json.loads(p.read_text(encoding="utf-8", errors="ignore")).get("pid")),
+        (root / "SingletonLock", lambda p: int(os.readlink(p).rsplit("-", 1)[-1]) if p.is_symlink() else None),
+    ):
+        try:
+            pid = parse(path)
+            if isinstance(pid, int) and pid > 0:
+                pids.append(pid)
+        except (OSError, ValueError, AttributeError):
+            pass
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+            return pid
+        except PermissionError:
+            return pid
+        except OSError:
             continue
-        info = msg.get("info") or {}
-        if (msg.get("role") or info.get("role") or msg.get("type")) != "user":
-            continue
-        text = msg.get("text") or next(
-            (part.get("text") for part in msg.get("parts", [])
-             if isinstance(part, dict) and part.get("type") == "text"), None)
-        return text if worker_prompt(text) else None
     return None
 
 
-def scan_codex(active_dispatches):
-    root = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-    if not root.exists():
-        return []
-    found = []
-    for path in sorted(root.rglob("*.jsonl")):
-        sid = None
-        cwd = None
-        matched_text = None
-        try:
-            with path.open(encoding="utf-8", errors="ignore") as handle:
-                for idx, line in enumerate(handle):
-                    if idx > 80:
-                        break
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    kind = obj.get("type")
-                    pay = obj.get("payload") or {}
-                    if kind == "session_meta":
-                        sid = pay.get("id") or pay.get("session_id")
-                        cwd = pay.get("cwd")
-                        continue
-                    elif kind == "response_item" and pay.get("role") == "user":
-                        text = next((chunk["text"] for chunk in pay.get("content") or []
-                                     if isinstance(chunk, dict) and chunk.get("text")), "")
-                    elif kind == "event_msg" and pay.get("type") == "user_message":
-                        text = pay.get("message") or ""
-                    else:
-                        continue
-                    # Only the initial request can establish a worker session.
-                    if not text.strip() or text.lstrip().startswith(("# AGENTS.md instructions", "<environment_context>")):
-                        continue
-                    if worker_prompt(text):
-                        matched_text = text
-                    break
-        except OSError:
+def _orca_workers_and_lineage(cli=None, dset=None):
+    """Fetch Orca worker-list and resolve dispatchId -> orca sessionId via parallel worker-show."""
+    path = cli or os.getenv("ORCA_CLI_COMMAND") or shutil.which("orca-ide")
+    body = _run_json([path, "orchestration", "worker-list", "--json"]) if path else None
+    workers = body.get("result", {}).get("workers") if isinstance(body, dict) and body.get("ok") else None
+    if not isinstance(workers, list):
+        return set(), None, {}
+
+    active, records = set(), {}
+    for w in workers:
+        did = w.get("dispatchId") if isinstance(w, dict) else None
+        if not isinstance(did, str) or not did:
             continue
+        records[did] = None if did in records else w
+        if (w.get("liveness") or "").lower() != "exited" or (w.get("state") or "").lower() in ACTIVE_STATES or not w.get("state"):
+            active.add(did)
 
-        if not matched_text or not sid or sid.startswith("-"):
-            continue
-        dispatch_id, task_id = _extract_ids(matched_text)
-        mtime = path.stat().st_mtime
-        found.append(
-            {
-                "agent": "codex",
-                "id": sid,
-                "target": f"codex:{sid}",
-                "dispatch_id": dispatch_id,
-                "task_id": task_id,
-                "cwd": cwd,
-                "title": _extract_task_hint(matched_text),
-                "updated_at": _iso_utc(mtime),
-                "updated_ts": mtime,
-                "active": bool(dispatch_id and dispatch_id in active_dispatches),
-                "supported_actions": ["archive", "delete"],
-            }
-        )
-    return found
+    dids = [d for d, r in records.items() if r is not None and (not dset or d in dset)]
+    if not dids:
+        return active, records, {}
 
+    def show_one(did):
+        res = (_run_json([path, "orchestration", "worker-show", "--dispatch", did, "--full", "--json"], timeout=10) or {}).get("result") or {}
+        wk, dp = res.get("worker") or {}, res.get("dispatch") or {}
+        sid = next((e["sessionId"] for e in wk.get("effects") or [] if isinstance(e, dict) and isinstance(e.get("sessionId"), str) and e["sessionId"]), None)
+        if not sid and isinstance(dp.get("processIncarnation"), str) and dp["processIncarnation"].startswith("structured:"):
+            sid = dp["processIncarnation"].split(":", 1)[1].strip() or None
+        if not sid and isinstance(dp.get("assigneePaneKey"), str):
+            m = PANE_SID_RE.search(dp["assigneePaneKey"])
+            sid = m.group(1) if m else None
+        return (did, (sid, dp.get("taskId"))) if sid else None
 
-def scan_opencode(active_dispatches, workspace_dirs, extra_cwd=None):
-    binary = shutil.which("opencode")
-    if not binary:
-        return []
-    dirs = set(workspace_dirs)
-    if extra_cwd and Path(extra_cwd).is_dir():
-        dirs.add(str(Path(extra_cwd).resolve()))
-    cwd_now = str(Path.cwd().resolve())
-    if Path(cwd_now).is_dir():
-        dirs.add(cwd_now)
-
-    candidates = {}
-    for folder in sorted(dirs):
-        try:
-            proc = subprocess.run(
-                [binary, "session", "list", "--format", "json", "-n", "100"],
-                cwd=folder,
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
-            if proc.returncode != 0 or not proc.stdout.strip():
-                continue
-            items = json.loads(proc.stdout)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            continue
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if not isinstance(item, dict) or not item.get("id"):
-                continue
-            sid = item["id"]
-            if sid not in candidates:
-                candidates[sid] = (folder, item)
-
-    def inspect_session(pair):
-        sid, (folder, meta) = pair
-        try:
-            proc = subprocess.run(
-                [binary, "session", "export", sid],
-                cwd=folder,
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
-            if proc.returncode != 0:
-                return None
-            raw = opencode_prompt(proc.stdout)
-            if not raw:
-                return None
-        except (OSError, subprocess.SubprocessError):
-            return None
-        dispatch_id, task_id = _extract_ids(raw)
-        updated_ms = meta.get("updated") or meta.get("created") or 0
-        updated_ts = (updated_ms / 1000.0) if updated_ms > 1e12 else float(updated_ms)
-        return {
-            "agent": "opencode",
-            "id": sid,
-            "target": f"opencode:{sid}",
-            "dispatch_id": dispatch_id,
-            "task_id": task_id,
-            "cwd": meta.get("directory"),
-            "title": (meta.get("title") or _extract_task_hint(raw))[:80],
-            "updated_at": _iso_utc(updated_ts) if updated_ts > 0 else None,
-            "updated_ts": updated_ts,
-            "active": bool(dispatch_id and dispatch_id in active_dispatches),
-            "supported_actions": ["delete"],
-            "_scan_cwd": folder,
-        }
-
-    if not candidates:
-        return []
-    workers = min(6, len(candidates))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(inspect_session, candidates.items()))
-    return [r for r in results if r is not None]
+    with ThreadPoolExecutor(max_workers=min(8, len(dids))) as pool:
+        lineage = dict(r for r in pool.map(show_one, dids) if r)
+    return active, records, lineage
 
 
-def scan_claude(active_dispatches):
-    root = Path.home() / ".claude" / "projects"
-    if not root.exists():
-        return []
-    found = []
-    for path in sorted(root.rglob("*.jsonl")):
-        matched_text = None
-        sid = path.stem
-        cwd = None
-        try:
-            with path.open(encoding="utf-8", errors="ignore") as handle:
-                for idx, line in enumerate(handle):
-                    if idx > 40:
-                        break
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not cwd and isinstance(obj.get("cwd"), str):
-                        cwd = obj["cwd"]
-                    if isinstance(obj.get("sessionId"), str) and obj["sessionId"].strip():
-                        sid = obj["sessionId"].strip()
-                    msg = obj.get("message")
-                    if isinstance(msg, dict) and msg.get("role") == "user":
-                        content = msg.get("content")
-                        if worker_prompt(content):
-                            matched_text = content
-                            break
-                        if isinstance(content, list):
-                            for chunk in content:
-                                txt = (chunk.get("text") or "") if isinstance(chunk, dict) else ""
-                                if worker_prompt(txt):
-                                    matched_text = txt
-                                    break
-                    if matched_text:
-                        break
-        except OSError:
-            continue
-        if not matched_text:
-            continue
-        dispatch_id, task_id = _extract_ids(matched_text)
-        mtime = path.stat().st_mtime
-        found.append(
-            {
-                "agent": "claude",
-                "id": sid,
-                "target": f"claude:{sid}",
-                "dispatch_id": dispatch_id,
-                "task_id": task_id,
-                "cwd": cwd,
-                "title": _extract_task_hint(matched_text),
-                "updated_at": _iso_utc(mtime),
-                "updated_ts": mtime,
-                "active": bool(dispatch_id and dispatch_id in active_dispatches),
-                "supported_actions": ["delete"],
-                "_file": str(path),
-            }
-        )
-    return found
-
-
-def _read_agy_transcript(brain_dir):
-    logs = brain_dir / ".system_generated" / "logs"
-    for name in ("transcript_full.jsonl", "transcript.jsonl"):
-        candidate = logs / name
-        if candidate.is_file():
-            try:
-                with candidate.open(encoding="utf-8", errors="ignore") as handle:
-                    first_lines = [handle.readline() for _ in range(10)]
-                for line in first_lines:
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(obj, dict) or obj.get("role", "user") != "user":
-                        continue
-                    texts = []
-                    def walk(val):
-                        if isinstance(val, str):
-                            texts.append(val)
-                        elif isinstance(val, dict):
-                            for v in val.values():
-                                walk(v)
-                        elif isinstance(val, list):
-                            for v in val:
-                                walk(v)
-                    walk(obj)
-                    for txt in texts:
-                        if worker_prompt(txt):
-                            return candidate, txt, obj.get("cwd")
-                return None, "", None
-            except OSError:
-                return None, "", None
-    return None, "", None
-
-
-def scan_antigravity(active_dispatches):
-    found = []
-    seen = set()
-    current_scratch = os.getenv("ORCA_CHAT_SCRATCH_DIR") or ""
-    current_hash = Path(current_scratch).name if current_scratch else ""
-
-    # 1. Orca-isolated Antigravity sessions (read-only inventory; managed by Orca)
-    orca_root = Path.home() / ".config" / "orca" / "agy-sessions"
-    if orca_root.exists():
-        for sess_dir in sorted(orca_root.iterdir()):
-            brain_root = sess_dir / "brain"
-            if not sess_dir.is_dir() or not brain_root.is_dir():
-                continue
-            for conv_dir in sorted(brain_root.iterdir()):
-                if not conv_dir.is_dir():
-                    continue
-                tfile, raw, cwd = _read_agy_transcript(conv_dir)
-                if not tfile or not worker_prompt(raw):
-                    continue
-                conv_id = conv_dir.name
-                if not conv_id or conv_id.startswith("-") or ("orca", conv_id) in seen:
-                    continue
-                seen.add(("orca", conv_id))
-                dispatch_id, task_id = _extract_ids(raw)
-                mtime = tfile.stat().st_mtime
-                size_bytes = sum(f.stat().st_size for f in sess_dir.rglob("*") if f.is_file())
-                found.append(
-                    {
-                        "agent": "antigravity",
-                        "id": conv_id,
-                        "target": f"antigravity:orca:{conv_id}",
-                        "dispatch_id": dispatch_id,
-                        "task_id": task_id,
-                        "cwd": cwd,
-                        "title": _extract_task_hint(raw),
-                        "updated_at": _iso_utc(mtime),
-                        "updated_ts": mtime,
-                        "size_mb": round(size_bytes / (1024 * 1024), 2),
-                        "managed_by": "orca",
-                        "active": bool(
-                            (dispatch_id and dispatch_id in active_dispatches)
-                            or (current_hash and sess_dir.name == current_hash)
-                        ),
-                        "supported_actions": [],
-                    }
-                )
-
-    # 2. Standalone global Antigravity conversations (cleanable via `agy conversations clean`)
-    global_brain = Path.home() / ".gemini" / "antigravity" / "brain"
-    if global_brain.exists():
-        for conv_dir in sorted(global_brain.iterdir()):
-            if not conv_dir.is_dir():
-                continue
-            tfile, raw, cwd = _read_agy_transcript(conv_dir)
-            if not tfile or not worker_prompt(raw):
-                continue
-            conv_id = conv_dir.name
-            if not conv_id or conv_id.startswith("-") or ("global", conv_id) in seen:
-                continue
-            seen.add(("global", conv_id))
-            dispatch_id, task_id = _extract_ids(raw)
-            mtime = tfile.stat().st_mtime
-            found.append(
-                {
-                    "agent": "antigravity",
-                    "id": conv_id,
-                    "target": f"antigravity:{conv_id}",
-                    "dispatch_id": dispatch_id,
-                    "task_id": task_id,
-                    "cwd": cwd,
-                    "title": _extract_task_hint(raw),
-                    "updated_at": _iso_utc(mtime),
-                    "updated_ts": mtime,
-                    "managed_by": "agy",
-                    "active": bool(dispatch_id and dispatch_id in active_dispatches),
-                    "supported_actions": ["delete"],
-                }
-            )
-    return found
-
-
-def verification_error(item, records, counts):
-    if records is None:
-        return "Orca 派发目录不可用"
-    did = item["dispatch_id"]
-    if did not in records:
-        return "未找到派发记录"
-    record = records[did]
-    if record is None or counts[did] != 1:
-        return "派发记录或本地会话不唯一"
-    if record.get("taskId") != item["task_id"]:
-        return "任务 ID 不匹配"
-    cwd, workspace = item.get("cwd"), record.get("project_path")
-    if not all(isinstance(path, str) and Path(path).is_absolute() for path in (cwd, workspace)):
-        return "缺少独立工作区路径"
+def _read_orca_domain(skip_prompt_sids=None):
+    """Read agent_session_records, open tabs, and (optionally) first user prompts from Orca domain DB."""
+    orca_root = Path.home() / ".config" / "orca"
+    db = orca_root / "agent-session-domain.db"
+    if not db.is_file():
+        return orca_root, db, {}, set(), {}
     try:
-        if Path(cwd).resolve() != Path(workspace).resolve():
-            return "工作区不匹配"
-    except (OSError, ValueError, RuntimeError):
-        return "工作区路径无法核实"
-    return None
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "agent_session_records" not in tables:
+            conn.close()
+            return orca_root, db, {}, set(), {}
+        open_tabs = {r[0] for r in conn.execute("SELECT session_id FROM agent_session_tabs").fetchall()} if "agent_session_tabs" in tables else set()
+        records = {}
+        for sid, rj in conn.execute("SELECT session_id, record_json FROM agent_session_records").fetchall():
+            try:
+                records[sid] = json.loads(rj) if isinstance(rj, str) else {}
+            except ValueError:
+                records[sid] = {}
+        prompts = {}
+        if skip_prompt_sids is not None and "journal_items" in tables:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(journal_items)").fetchall()}
+            order = [c for c in ("session_id", "epoch", "ordinal", "sequence", "sequence_index") if c in cols]
+            sql = f"SELECT session_id, {'kind' if 'kind' in cols else 'NULL'}, {'message_role' if 'message_role' in cols else 'NULL'}, payload_json FROM journal_items" + (f" ORDER BY {', '.join(order)}" if order else "")
+            for sid, kind, role, payload in conn.execute(sql):
+                if sid in skip_prompt_sids or sid in prompts or sid not in records:
+                    continue
+                if role != "user" and kind not in ("message", "user_message", "user", "prompt"):
+                    continue
+                try:
+                    obj = json.loads(payload) if isinstance(payload, str) else None
+                except ValueError:
+                    obj = None
+                body = obj.get("body") if isinstance(obj, dict) else None
+                if isinstance(body, dict) and body.get("role") not in (None, "user"):
+                    continue
+                blocks = [b.get("text") for b in (body.get("blocks") or []) if isinstance(b, dict) and isinstance(b.get("text"), str) and b["text"].strip()] if isinstance(body, dict) else []
+                txt = "\n".join(blocks) if blocks else (body.get("text") if isinstance(body, dict) and isinstance(body.get("text"), str) and body["text"].strip() else (obj.get("text") if isinstance(obj, dict) and isinstance(obj.get("text"), str) and obj["text"].strip() else None))
+                if txt is not None:
+                    prompts[sid] = txt
+        conn.close()
+        return orca_root, db, records, open_tabs, prompts
+    except sqlite3.Error:
+        return orca_root, db, {}, set(), {}
 
 
-def scan_all(cli=None, agents=None, dispatches=None, cwd_filter=None, older_than_hours=None):
-    wanted = set(agents) if agents else {"codex", "opencode", "claude", "antigravity"}
-    active_dispatches, workspace_dirs, records = _orca_worker_index(cli)
-
-    items = []
+def _build_local_indexes(wanted):
+    codex_home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+    codex_live = set()
     if "codex" in wanted:
-        items.extend(scan_codex(active_dispatches))
-    if "opencode" in wanted:
-        items.extend(scan_opencode(active_dispatches, workspace_dirs, extra_cwd=cwd_filter))
-    if "claude" in wanted:
-        items.extend(scan_claude(active_dispatches))
-    if "antigravity" in wanted:
-        items.extend(scan_antigravity(active_dispatches))
-
-    counts = Counter(item["dispatch_id"] for item in items)
-    for item in items:
-        reason = verification_error(item, records, counts)
-        item["verified"] = reason is None
-        if reason:
-            item["reason"] = reason
-        if reason or item["active"]:
-            item["supported_actions"] = []
-
-    if dispatches:
-        dispatch_set = set(dispatches)
-        items = [x for x in items if x.get("dispatch_id") in dispatch_set]
-
-    if cwd_filter:
-        norm = str(Path(cwd_filter).resolve())
-        items = [
-            x
-            for x in items
-            if x.get("cwd") and (x["cwd"] == norm or x["cwd"].startswith(norm + os.sep))
-        ]
-
-    if older_than_hours is not None:
-        cutoff = datetime.now(timezone.utc).timestamp() - older_than_hours * 3600.0
-        items = [x for x in items if (x.get("updated_ts") or 0) <= cutoff]
-
-    items.sort(key=lambda x: x.get("updated_ts") or 0, reverse=True)
-    return items
-
-
-def _public_item(item):
-    return {k: v for k, v in item.items() if not k.startswith("_") and k != "updated_ts"}
-
-
-def clean_sessions(action, targets, dispatches, execute=False, cli=None, cwd_filter=None, older_than_hours=None):
-    if not targets and not dispatches:
-        raise ValueError("请显式指定 --targets（如 codex:<id>）或 --dispatches（如 ctx_xxx）")
-    all_items = scan_all(cli=cli, cwd_filter=cwd_filter, older_than_hours=older_than_hours)
-    by_target = {item["target"]: item for item in all_items}
-
-    selected = []
-    if targets:
-        seen = set()
-        for target in targets:
-            if target in seen:
+        sroot = codex_home / "sessions"
+        if sroot.exists():
+            codex_live |= {m.group(1) for p in sroot.rglob("*.jsonl") if (m := UUID_JSONL_RE.search(p.name))}
+        for db in sorted(codex_home.glob("state_*.sqlite"), key=lambda p: int(m.group(1)) if (m := re.search(r"state_(\d+)\.sqlite$", p.name)) else -1, reverse=True):
+            try:
+                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
+                if "id" in cols:
+                    arch = "COALESCE(archived, 0)" if "archived" in cols else "0"
+                    codex_live.update(r[0] for r in conn.execute(f"SELECT id FROM threads WHERE {arch} = 0").fetchall() if isinstance(r[0], str))
+                conn.close()
+            except sqlite3.Error:
                 continue
-            seen.add(target)
-            if target not in by_target:
-                raise ValueError(
-                    f"目标 '{target}' 未命中已验证的 Orca 编排子会话（为防止误删普通对话，已拒绝操作）"
-                )
-            selected.append(by_target[target])
-    else:
-        dispatch_set = set(dispatches)
-        selected = [item for item in all_items if item.get("dispatch_id") in dispatch_set]
 
-    if not selected:
-        raise ValueError("没有匹配到可清理的编排子会话")
-
-    results = []
-    for item in selected:
-        if not item["verified"]:
-            raise ValueError(f"目标 {item['target']} 无法核实：{item['reason']}，禁止清理")
-        if item["active"]:
-            raise ValueError(f"目标 '{item['target']}'（{item['dispatch_id']}）仍在运行或无法确认已退出，禁止清理")
-        if not item["supported_actions"]:
-            raise ValueError(
-                f"目标 '{item['target']}' 由 Orca 内部隔离管理，仅支持只读盘点，不支持外部脚本删除"
-            )
-        if action not in item["supported_actions"]:
-            raise ValueError(
-                f"目标 '{item['target']}' 不支持 '{action}' 操作（支持: {', '.join(item['supported_actions'])}）"
-            )
-
-    for item in selected:
-        agent = item["agent"]
-        sid = item["id"]
-        if agent == "codex":
-            cmd = ["codex", "delete", "--force", sid] if action == "delete" else ["codex", "archive", sid]
-            run_cwd = None
-        elif agent == "opencode":
-            cmd = ["opencode", "session", "delete", sid]
-            run_cwd = item.get("_scan_cwd")
-        elif agent == "antigravity":
-            cmd = ["agy", "conversations", "clean", "--yes", sid]
-            run_cwd = None
-        elif agent == "claude":
-            cmd = None
-            run_cwd = None
-        else:
-            raise ValueError(f"不支持的平台: {agent}")
-
-        entry = {
-            "target": item["target"],
-            "agent": agent,
-            "dispatch_id": item.get("dispatch_id"),
-            "title": item.get("title"),
-            "action": action,
-            "command": cmd if cmd else ["rm", item["_file"]],
-            "status": "dry_run",
-        }
-        if execute:
-            if cmd:
-                proc = subprocess.run(cmd, cwd=run_cwd, capture_output=True, text=True, timeout=30)
-                if proc.returncode == 0:
-                    entry["status"] = "ok"
-                else:
-                    entry["status"] = "failed"
-                    entry["error"] = (proc.stderr or proc.stdout).strip()[:200]
-            else:
-                Path(item["_file"]).unlink()
-                entry["status"] = "ok"
-        results.append(entry)
+    claude_root = Path.home() / ".claude" / "projects"
+    agy_by_id = {}
+    if "antigravity" in wanted:
+        orca_agy, global_agy = Path.home() / ".config" / "orca" / "agy-sessions", Path.home() / ".gemini" / "antigravity"
+        sources = ([("orca", s, orca_agy) for s in sorted(orca_agy.iterdir())] if orca_agy.exists() else []) + ([("global", global_agy, None)] if (global_agy / "brain").is_dir() else [])
+        for kind, data_dir, o_root in sources:
+            brain = data_dir / "brain"
+            if data_dir.is_dir() and brain.is_dir():
+                for d in sorted(brain.iterdir()):
+                    if d.is_dir() and not d.name.startswith("-"):
+                        agy_by_id.setdefault(d.name, (kind, data_dir, d, o_root))
 
     return {
-        "execute": execute,
-        "action": action,
-        "count": len(results),
-        "results": results,
+        "codex_home": codex_home, "codex_live": codex_live,
+        "claude": {p.stem: p for p in claude_root.rglob("*.jsonl")} if ("claude" in wanted and claude_root.exists()) else {},
+        "agy": agy_by_id,
+        "oc_bin": shutil.which("opencode") if "opencode" in wanted else None,
+        "oc_dirs": {},
     }
 
 
-def _csv(value):
-    return [x.strip() for x in value.split(",") if x.strip()] if value else []
+def _emit_session_items(orca_sid, rec, did, tid, source, text, wanted, active_dids, open_tabs, orca_root, orca_db, idx, verified, reason=None):
+    cur_sid = os.getenv("ORCA_AGENT_SESSION_ID") or ""
+    cur_hash = Path(os.getenv("ORCA_CHAT_SCRATCH_DIR") or "").name
+    cwd, ts, title = _record_cwd(rec), _norm_ts(rec.get("updatedAt") or rec.get("createdAt")), _record_title(rec, text)
+
+    def build(agent, sid, item_ts, is_active, target=None, item_cwd=cwd, item_title=title, **extra):
+        item = {
+            "agent": agent, "id": sid, "target": target or f"{agent}:{sid}",
+            "dispatch_id": did, "task_id": tid, "cwd": item_cwd, "title": item_title,
+            "updated_at": _iso_utc(item_ts), "updated_ts": item_ts or 0.0,
+            "source": source, "active": bool(is_active), "verified": verified,
+            "status": "active" if is_active else ("ready" if verified else "unverified"),
+        }
+        if reason:
+            item["reason"] = reason
+        item.update(extra)
+        return item
+
+    out = []
+    if "orca" in wanted:
+        out.append(build("orca", orca_sid, ts, (did in active_dids) or (orca_sid in open_tabs) or (cur_sid and orca_sid == cur_sid), provider=rec.get("provider"), _orca_db=str(orca_db), _orca_root=str(orca_root)))
+
+    seen_handles = set()
+    for link in reversed(rec.get("providerHandleChain") or []):
+        h = link.get("handle") if isinstance(link, dict) else None
+        if not isinstance(h, dict):
+            continue
+        prov = h.get("provider") or h.get("agent") or rec.get("provider")
+        nid = h.get("threadId") or h.get("nativeId") or h.get("sessionId") or h.get("conversationId")
+        if prov not in wanted or not isinstance(nid, str) or not nid or nid.startswith("-") or (prov, nid) in seen_handles:
+            continue
+        seen_handles.add((prov, nid))
+        if prov == "codex":
+            suf = link.get("codexRolloutSuffix")
+            if nid in idx["codex_live"] or (isinstance(suf, str) and (idx["codex_home"] / "sessions" / suf).is_file()):
+                out.append(build("codex", nid, ts, did in active_dids))
+        elif prov == "opencode" and idx["oc_bin"] and cwd and Path(cwd).is_dir():
+            if cwd not in idx["oc_dirs"]:
+                raw = _run_json([idx["oc_bin"], "session", "list", "--format", "json", "-n", "200"], cwd=cwd, timeout=20)
+                idx["oc_dirs"][cwd] = {x["id"]: x for x in (raw if isinstance(raw, list) else []) if isinstance(x, dict) and isinstance(x.get("id"), str)}
+            meta = idx["oc_dirs"][cwd].get(nid)
+            if meta:
+                out.append(build("opencode", nid, _norm_ts(meta.get("updated") or meta.get("created")) or ts, did in active_dids, item_cwd=meta.get("directory") or cwd, item_title=(meta.get("title") or title)[:80], _scan_cwd=cwd))
+        elif prov == "claude" and nid in idx["claude"] and idx["claude"][nid].is_file():
+            cpath = idx["claude"][nid]
+            out.append(build("claude", nid, cpath.stat().st_mtime, did in active_dids, _file=str(cpath)))
+        elif prov == "antigravity" and nid in idx["agy"]:
+            kind, data_dir, conv_dir, o_root = idx["agy"][nid]
+            is_orca = kind == "orca"
+            out.append(build("antigravity", nid, conv_dir.stat().st_mtime, (did in active_dids) or (is_orca and cur_hash and data_dir.name == cur_hash), target=f"antigravity:orca:{nid}" if is_orca else f"antigravity:{nid}", _orca_agy=is_orca, _orca_root=str(o_root) if is_orca else None, _session_dir=str(data_dir) if is_orca else None, _conv_dir=str(conv_dir) if is_orca else None))
+    return out
+
+
+def scan_all(cli=None, agents=None, dispatches=None):
+    wanted, dset = set(agents) if agents else set(ALL_AGENTS), set(dispatches) if dispatches else None
+    active, worker_records, lineage = _orca_workers_and_lineage(cli, dset)
+    skip_prompts = {sid for sid, _ in lineage.values()} if not (dset and dset <= set(lineage)) else None
+    orca_root, orca_db, domain_records, open_tabs, prompts = _read_orca_domain(skip_prompts)
+    if not domain_records:
+        return []
+    orca_stopped = _orca_running_pid(orca_root) is None
+    idx = _build_local_indexes(wanted)
+
+    by_target = {}
+    for did, (orca_sid, show_tid) in lineage.items():
+        rec = domain_records.get(orca_sid)
+        if not rec:
+            continue
+        tid = (worker_records.get(did) or {}).get("taskId") or show_tid
+        for item in _emit_session_items(orca_sid, rec, did, tid, "lineage", "", wanted, active, open_tabs, orca_root, orca_db, idx, verified=True):
+            by_target[item["target"]] = item
+
+    hits = [(sid, *_extract_ids(txt), txt) for sid, txt in sorted(prompts.items()) if sid and not sid.startswith("-") and _worker_prompt(txt)]
+    if dset:
+        hits = [h for h in hits if h[1] in dset]
+    did_counts = Counter(h[1] for h in hits)
+    for orca_sid, did, tid, txt in hits:
+        if orca_stopped and worker_records is None:
+            reason = None if did_counts[did] == 1 else "本地会话不唯一"
+        elif worker_records is None:
+            reason = "Orca 派发目录不可用"
+        elif did not in worker_records:
+            reason = "未找到派发记录"
+        elif worker_records[did] is None or did_counts[did] != 1:
+            reason = "派发记录或本地会话不唯一"
+        elif worker_records[did].get("taskId") != tid:
+            reason = "任务 ID 不匹配"
+        else:
+            reason = None
+        for item in _emit_session_items(orca_sid, domain_records[orca_sid], did, tid, "domain", txt, wanted, active, open_tabs, orca_root, orca_db, idx, verified=(reason is None), reason=reason):
+            by_target.setdefault(item["target"], item)
+
+    return sorted([x for x in by_target.values() if not dset or x["dispatch_id"] in dset], key=lambda x: x["updated_ts"], reverse=True)
+
+
+def _delete_orca_agy(item):
+    orca_root, sess_dir, conv_dir, cid = Path(item["_orca_root"]).resolve(), Path(item["_session_dir"]), Path(item["_conv_dir"]), item["id"]
+    if sess_dir.is_symlink() or sess_dir.parent.resolve() != orca_root or conv_dir.is_symlink() or conv_dir.parent.resolve() != (sess_dir / "brain").resolve():
+        raise ValueError(f"路径校验失败，拒绝删除: {item['target']}")
+    if Path(os.getenv("ORCA_CHAT_SCRATCH_DIR") or "").name == sess_dir.name:
+        raise ValueError(f"属于当前主控会话，禁止删除: {item['target']}")
+
+    other_brains = [p for p in (sess_dir / "brain").iterdir() if p.is_dir() and p.name != cid]
+    conv_store = sess_dir / "conversations"
+    other_convs = [p for p in conv_store.iterdir() if not p.name.startswith(cid)] if conv_store.is_dir() else []
+    if not other_brains and not other_convs:
+        scratch = Path.home() / ".config" / "orca" / "chat-scratch" / sess_dir.name
+        for p in [sess_dir] + ([scratch] if scratch.exists() and not scratch.is_symlink() and scratch.parent.resolve() == (Path.home() / ".config" / "orca" / "chat-scratch").resolve() else []):
+            shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+        return
+
+    shutil.rmtree(conv_dir)
+    for sub in ("conversations", "annotations"):
+        folder = sess_dir / sub
+        if folder.is_dir():
+            for p in folder.iterdir():
+                if p.name == cid or p.name.startswith(cid + "."):
+                    shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+    db = sess_dir / "conversation_summaries.db"
+    if db.is_file():
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (cid,))
+
+
+def _delete_orca_db(db_path, orca_root, session_ids):
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = db_path.with_name(f"{db_path.name}.bak.{ts}")
+    idx = 1
+    while backup.exists():
+        backup = db_path.with_name(f"{db_path.name}.bak.{ts}.{idx}")
+        idx += 1
+    src, dst = sqlite3.connect(db_path), sqlite3.connect(backup)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    deleted = 0
+    try:
+        if sqlite3.sqlite_version_info < (3, 43, 0):
+            conn.create_function("octet_length", 1, lambda v: None if v is None else (len(v) if isinstance(v, (bytes, bytearray, memoryview)) else len(str(v).encode("utf-8"))), deterministic=True)
+        conn.execute("PRAGMA foreign_keys = ON")
+        sess_tbls, chat_tbls = [], []
+        for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall()}
+            if "session_id" in cols:
+                sess_tbls.append(t)
+            elif "chat_id" in cols:
+                chat_tbls.append(t)
+        prio = {"journal_items": 0, "journal_submission_attempts": 1}
+        ordered = sorted([t for t in sess_tbls if t != "agent_session_records"], key=lambda t: (prio.get(t, 10), t)) + (["agent_session_records"] if "agent_session_records" in sess_tbls else [])
+        ph = ",".join("?" for _ in session_ids)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for t in ordered:
+                deleted += max(conn.execute(f'DELETE FROM "{t}" WHERE session_id IN ({ph})', session_ids).rowcount, 0)
+            for t in sorted(chat_tbls):
+                deleted += max(conn.execute(f'DELETE FROM "{t}" WHERE chat_id IN ({ph})', session_ids).rowcount, 0)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+    finally:
+        conn.close()
+
+    rt_dir = (orca_root / "agent-session-runtimes").resolve()
+    if rt_dir.is_dir():
+        for sid in session_ids:
+            rt = rt_dir / f"{sid}.json"
+            if rt.is_file() and not rt.is_symlink() and rt.parent.resolve() == rt_dir:
+                rt.unlink(missing_ok=True)
+    return str(backup), deleted
+
+
+def clean_sessions(targets=None, dispatches=None, agents=None, archive=False, include_unverified=False, execute=False, cli=None):
+    all_items = scan_all(cli=cli, agents=agents, dispatches=dispatches)
+    by_target = {x["target"]: x for x in all_items}
+    can_unv = lambda x: include_unverified and x.get("reason") == "未找到派发记录"
+
+    if targets:
+        selected = []
+        for t in dict.fromkeys(targets):
+            if t not in by_target:
+                raise ValueError(f"目标 '{t}' 未命中 Orca 编排子会话，已拒绝操作")
+            selected.append(by_target[t])
+    else:
+        selected = [x for x in all_items if not x["active"] and (x["verified"] or can_unv(x))]
+    if not selected:
+        raise ValueError("没有可清理的编排子会话")
+
+    running_pid, skipped_orca, runnable = _orca_running_pid(), [], []
+    for x in selected:
+        if x["active"]:
+            raise ValueError(f"目标 '{x['target']}' 仍在运行或处于打开状态，禁止清理")
+        if not x["verified"] and not can_unv(x):
+            raise ValueError(f"目标 '{x['target']}' 无法核实（{x.get('reason')}），禁止清理")
+        if archive and x["agent"] != "codex":
+            raise ValueError(f"目标 '{x['target']}' 不支持归档，仅 codex 支持 --archive")
+        if x["agent"] == "orca" and running_pid is not None:
+            if targets or agents == ["orca"]:
+                raise ValueError(f"检测到 Orca 正在运行（PID {running_pid}），请先完全退出 Orca 后再执行: python3 -B {Path(__file__).resolve()} clean --agents orca --execute")
+            skipped_orca.append(x)
+            continue
+        runnable.append(x)
+
+    results, orca_batches = [], {}
+    for x in runnable:
+        ag, sid = x["agent"], x["id"]
+        entry = {"target": x["target"], "agent": ag, "dispatch_id": x["dispatch_id"], "action": "archive" if archive else "delete", "status": "dry_run"}
+        if execute:
+            if ag == "orca":
+                orca_batches.setdefault((x["_orca_db"], x["_orca_root"]), []).append((sid, entry))
+            elif ag == "codex":
+                _run_cmd(["codex", "archive", sid] if archive else ["codex", "delete", "--force", sid], entry)
+            elif ag == "opencode":
+                _run_cmd(["opencode", "session", "delete", sid], entry, cwd=x.get("_scan_cwd"))
+            elif ag == "claude":
+                Path(x["_file"]).unlink()
+                entry["status"] = "ok"
+            elif ag == "antigravity":
+                if x.get("_orca_agy"):
+                    _delete_orca_agy(x)
+                    entry["status"] = "ok"
+                else:
+                    _run_cmd(["agy", "conversations", "clean", "--yes", sid], entry)
+        results.append(entry)
+
+    backups = []
+    for (db_str, root_str), pairs in orca_batches.items():
+        bak, deleted_rows = _delete_orca_db(Path(db_str), Path(root_str), [s for s, _ in pairs])
+        backups.append(bak)
+        for _, entry in pairs:
+            entry["status"], entry["deleted_rows"] = "ok", deleted_rows
+
+    out = {"execute": execute, "count": len(results), "results": results}
+    if backups:
+        out["backups"] = backups
+    if skipped_orca:
+        out["skipped_orca"] = len(skipped_orca)
+        out["hint"] = f"Orca 正在运行（PID {running_pid}），已跳过 {len(skipped_orca)} 条 Orca 历史库记录；完全退出 Orca 后执行: python3 -B {Path(__file__).resolve()} clean --agents orca --execute"
+    return out
+
+
+def _csv(v):
+    return [s.strip() for s in v.split(",") if s.strip()] if v else None
 
 
 def main():
     if os.getenv("DEV_ORCHESTRATION_WORKER"):
         raise SystemExit("受派执行者禁止管理或清理其他对话")
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", help="显式指定 Orca CLI 路径")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    scan_p = sub.add_parser("scan", help="只读扫描并区分 Orca 已核实会话与待核实候选")
-    scan_p.add_argument("--agents", help="逗号分隔平台过滤（codex,opencode,claude,antigravity）")
-    scan_p.add_argument("--dispatches", help="逗号分隔 Dispatch ID 过滤（用于仅查看本轮编排子会话）")
-    scan_p.add_argument("--cwd", help="按工作区路径前缀过滤")
-    scan_p.add_argument("--older-than-hours", type=float, help="仅显示早于指定小时数的会话")
-
-    clean_p = sub.add_parser("clean", help="归档或删除已确认的编排子会话（默认预演，加 --execute 才执行）")
-    clean_p.add_argument("--action", choices=["archive", "delete"], required=True)
-    clean_p.add_argument("--targets", help="逗号分隔目标列表（如 codex:<id>,opencode:<id>）")
-    clean_p.add_argument("--dispatches", help="逗号分隔 Dispatch ID 列表（精准清理本轮子会话）")
-    clean_p.add_argument("--cwd", help="按工作区路径前缀过滤")
-    clean_p.add_argument("--older-than-hours", type=float, help="仅清理早于指定小时数的会话")
-    clean_p.add_argument("--execute", action="store_true", help="实际执行清理（不传则仅预演）")
-
-    args = parser.parse_args()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cli", help="显式指定 Orca CLI 路径")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("scan", help="只读扫描编排子会话")
+    sp.add_argument("--agents")
+    sp.add_argument("--dispatches")
+    cp = sub.add_parser("clean", help="清理已结束的编排子会话（默认预演，加 --execute 执行）")
+    cp.add_argument("--agents")
+    cp.add_argument("--targets")
+    cp.add_argument("--dispatches")
+    cp.add_argument("--archive", action="store_true")
+    cp.add_argument("--include-unverified", action="store_true")
+    cp.add_argument("--execute", action="store_true")
+    args = p.parse_args()
     try:
-        if args.command == "scan":
-            items = scan_all(
-                cli=args.cli,
-                agents=_csv(args.agents) or None,
-                dispatches=_csv(args.dispatches) or None,
-                cwd_filter=args.cwd,
-                older_than_hours=args.older_than_hours,
-            )
-            unverified = [_public_item(x) for x in items if not x["verified"]]
-            items = [x for x in items if x["verified"]]
-            by_agent = {}
-            for item in items:
-                by_agent[item["agent"]] = by_agent.get(item["agent"], 0) + 1
-            output = {
-                "total": len(items),
-                "unverified": unverified,
-                "by_agent": by_agent,
-                "notes": {
-                    "antigravity": "Orca 隔离的 Antigravity worker 会话（managed_by=orca）支持只读盘点，不支持外部硬删；独立全局 agy 会话支持官方 clean 删除。",
-                    "safety": "仅统计通过 Orca 派发记录核验的会话。未核实项和未确认退出的会话禁止清理。",
-                },
-                "sessions": [_public_item(x) for x in items],
-            }
+        if args.cmd == "scan":
+            items = scan_all(cli=args.cli, agents=_csv(args.agents), dispatches=_csv(args.dispatches))
+            pub = lambda x: {k: v for k, v in x.items() if not k.startswith("_") and k != "updated_ts"}
+            verified, unverified = [pub(x) for x in items if x["verified"]], [pub(x) for x in items if not x["verified"]]
+            out = {"total": len(verified), "by_agent": dict(Counter(x["agent"] for x in verified)), "by_source": dict(Counter(x["source"] for x in verified)), "orca_running_pid": _orca_running_pid(), "sessions": verified, "unverified": unverified}
         else:
-            output = clean_sessions(
-                action=args.action,
-                targets=_csv(args.targets),
-                dispatches=_csv(args.dispatches),
-                execute=args.execute,
-                cli=args.cli,
-                cwd_filter=args.cwd,
-                older_than_hours=args.older_than_hours,
-            )
+            out = clean_sessions(targets=_csv(args.targets), dispatches=_csv(args.dispatches), agents=_csv(args.agents), archive=args.archive, include_unverified=args.include_unverified, execute=args.execute, cli=args.cli)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        parser.error(str(exc))
+        p.error(str(exc))
 
-    print(json.dumps(output, ensure_ascii=False, indent=2))
-    if args.command == "clean" and args.execute and any(r["status"] != "ok" for r in output["results"]):
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.cmd == "clean" and args.execute and any(r["status"] != "ok" for r in out["results"]):
         sys.exit(1)
 
 

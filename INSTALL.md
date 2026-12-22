@@ -80,7 +80,7 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 ## 6. 跨平台编排对话管理
 
-多 Agent 编排会在 Codex、OpenCode 等外部客户端留下子会话记录，可通过 `python3 "$SKILL_DIR/scripts/sessions.py"` 按需扫描清理（方案 A）或在每轮编排交付后仅清理本轮子会话（方案 B）：
+通过 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex、OpenCode、Claude Code、Antigravity 与 Orca 历史会话库中的编排子会话：
 
-- `scan` 只读扫描 Codex、OpenCode、Claude Code 与 Antigravity，通过 Orca 派发 ID、任务 ID 和工作区交叉核验。无法核实的候选单列在 `unverified`，仅已核实且确认退出的会话可按支持动作清理。
-- `clean` 默认仅预演，须用户明确确认并加 `--execute` 才调用各平台官方命令（`codex archive/delete`、`opencode session delete`、`agy conversations clean`）执行；Orca 内部隔离托管的 Antigravity worker 仅做只读盘点，不硬删内部目录。
+- `scan` 只读盘点全部平台编排子会话（优先通过 Orca 正向血缘直接映射底层原生 ID，再以首轮派发特征兜底，不碰普通对话与打开标签页）。
+- `clean` 默认预演，加 `--execute` 才删除（Codex 可加 `--archive` 归档）；清理 Orca 历史库需退出 Orca 后执行 `clean --agents orca --execute`（自动备份）。
