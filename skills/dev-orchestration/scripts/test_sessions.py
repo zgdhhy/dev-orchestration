@@ -137,7 +137,7 @@ def test_sessions():
             c.create_function("octet_length", 1, lambda v: None if v is None else len(str(v).encode("utf-8")), deterministic=True)
         c.execute("CREATE INDEX idx_qc ON journal_queue_cards(session_id, epoch, message_id, octet_length(payload_json))")
 
-        def add_rec(sid, provider, chain, title="任务", first=None, second=None, opened=False):
+        def add_rec(sid, provider, chain, title="Task", first=None, second=None, opened=False):
             rec = {
                 "sessionId": sid, "provider": provider, "launchDirectory": str(proj),
                 "updatedAt": now_ms, "providerHandleChain": chain,
@@ -152,19 +152,19 @@ def test_sessions():
                 c.execute("INSERT INTO agent_session_tabs VALUES (?, ?, 0)", (f"t-{sid}", sid))
 
         # Online lineage workers (no English prompt required; tests dict title, empty transcript, ghost filter)
-        add_rec("orca-cx-1", "codex", [{"handle": {"provider": "codex", "threadId": cx_settled}, "codexRolloutSuffix": f"2026/12/22/rollout-{cx_settled}.jsonl"}], "Codex 已完成", first=_prompt("ctx_aaa111", "task_aaa111"))
-        add_rec("orca-cx-2", "codex", [{"handle": {"provider": "codex", "threadId": cx_active}}], "Codex 运行中")
-        add_rec("orca-oc-1", "opencode", [{"handle": {"transport": "acp", "agent": "opencode", "nativeId": "ses_w1"}}], "OpenCode 任务")
-        add_rec("orca-cl-1", "claude", [{"handle": {"transport": "acp", "agent": "claude", "nativeId": "cl-1"}}], "Claude 任务")
-        add_rec("orca-ag-1", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-orca-1"}}], "Antigravity 秒退")
-        add_rec("orca-ag-sw", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-sw"}}], "Antigravity 共享目录")
-        add_rec("orca-ag-g1", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-g1"}}], "Antigravity 全局")
-        add_rec("orca-ghost", "codex", [{"handle": {"provider": "codex", "threadId": cx_ghost}}], "底层已删幽灵")
-        add_rec("orca-open", "antigravity", [], "打开中标签页", first=_prompt("ctx_888bbb", "task_888bbb"), opened=True)
+        add_rec("orca-cx-1", "codex", [{"handle": {"provider": "codex", "threadId": cx_settled}, "codexRolloutSuffix": f"2026/12/22/rollout-{cx_settled}.jsonl"}], "Codex Settled", first=_prompt("ctx_aaa111", "task_aaa111"))
+        add_rec("orca-cx-2", "codex", [{"handle": {"provider": "codex", "threadId": cx_active}}], "Codex Active")
+        add_rec("orca-oc-1", "opencode", [{"handle": {"transport": "acp", "agent": "opencode", "nativeId": "ses_w1"}}], "OpenCode Task")
+        add_rec("orca-cl-1", "claude", [{"handle": {"transport": "acp", "agent": "claude", "nativeId": "cl-1"}}], "Claude Task")
+        add_rec("orca-ag-1", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-orca-1"}}], "Antigravity Crashed")
+        add_rec("orca-ag-sw", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-sw"}}], "Antigravity Shared")
+        add_rec("orca-ag-g1", "antigravity", [{"handle": {"transport": "acp", "agent": "antigravity", "nativeId": "agy-g1"}}], "Antigravity Global")
+        add_rec("orca-ghost", "codex", [{"handle": {"provider": "codex", "threadId": cx_ghost}}], "Deleted Ghost")
+        add_rec("orca-open", "antigravity", [], "Open Tab", first=_prompt("ctx_888bbb", "task_888bbb"), opened=True)
         # Aged-out historical worker (not in worker-list -> domain fallback resolves BOTH orca + codex!)
-        add_rec("orca-old", "codex", [{"handle": {"provider": "codex", "threadId": cx_old}}], "历史旧任务", first=_prompt("ctx_010101", "task_010101", "历史旧任务"))
+        add_rec("orca-old", "codex", [{"handle": {"provider": "codex", "threadId": cx_old}}], "Aged-out Task", first=_prompt("ctx_010101", "task_010101", "Aged-out Task"))
         # Normal manual chat whose 2nd turn quotes a worker prompt must NEVER match
-        add_rec("orca-man", "antigravity", [], "普通聊天", first="你好", second=_prompt("ctx_aaa111", "task_aaa111"))
+        add_rec("orca-man", "antigravity", [], "Manual Chat", first="Hello", second=_prompt("ctx_aaa111", "task_aaa111"))
         c.execute("INSERT INTO journal_queue_cards VALUES ('orca-cx-1', 1, 'm1', '{\"body\":\"ok\"}')")
         c.commit()
         c.close()
@@ -198,7 +198,7 @@ def test_sessions():
         oc_state = root / "oc.json"
         oc_state.write_text(json.dumps({"sessions": [
             {"meta": {"id": "ses_w1", "title": "UI", "updated": now_ms, "directory": str(proj)}},
-            {"meta": {"id": "ses_man", "title": "手聊", "updated": now_ms, "directory": str(proj)}},
+            {"meta": {"id": "ses_man", "title": "Manual", "updated": now_ms, "directory": str(proj)}},
         ]}), encoding="utf-8")
         lock = orca_root / "orcad.lock"
         lock.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
@@ -224,7 +224,7 @@ def test_sessions():
         assert f"codex:{cx_ghost}" not in verified
         assert verified[f"codex:{cx_active}"]["status"] == "active"
         assert verified["orca:orca-open"]["status"] == "active"
-        assert verified["orca:orca-ag-1"]["title"] == "Antigravity 秒退"
+        assert verified["orca:orca-ag-1"]["title"] == "Antigravity Crashed"
         assert {u["target"] for u in sc["unverified"]} == {"orca:orca-old", f"codex:{cx_old}"}
 
         # Safety guards: refuse manual, active, unverified without flag, live Orca DB write, non-codex archive, current scratch

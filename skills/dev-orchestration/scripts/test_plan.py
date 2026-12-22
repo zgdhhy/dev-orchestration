@@ -147,25 +147,63 @@ def test_plan():
         })
         assert set(json.loads(call("--list"))["agents"]) == {"codex", "opencode", "new-agent", "claude"}
         batch = [
-            {"role": "参谋", "domain": "design", "difficulty": "high", "agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
-            {"role": "架构", "domain": "design", "difficulty": "xhigh", "agent": "new-agent", "model": "nova-latest", "effort": "high"},
-            {"role": "实现A", "domain": "code", "difficulty": "high", "agent": "codex", "model": "gpt-6.3-astra", "effort": "max"},
-            {"role": "实现B", "domain": "code", "difficulty": "medium", "agent": "codex", "model": "gpt-6.3-astra", "effort": None},
-            {"role": "调研", "domain": "research", "difficulty": "low", "agent": "opencode", "model": "deepseek/deepseek-v4-pro", "effort": None},
-            {"role": "辅助", "domain": "general", "difficulty": "low", "agent": "opencode2", "model": None, "effort": None},
+            {"role": "Advisor", "domain": "design", "difficulty": "high", "agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
+            {"role": "Architect", "domain": "design", "difficulty": "extreme", "agent": "new-agent", "model": "nova-latest", "effort": "high"},
+            {"role": "Worker A", "domain": "code", "difficulty": "extreme", "agent": "codex", "model": "gpt-6.3-astra", "effort": "max"},
+            {"role": "Worker B", "domain": "code", "difficulty": "medium", "agent": "codex", "model": "gpt-6.3-astra", "effort": "medium"},
+            {"role": "Researcher", "domain": "research", "difficulty": "low", "agent": "opencode", "model": "deepseek/deepseek-v4-pro", "effort": None},
+            {"role": "Helper", "domain": "general", "difficulty": "low", "agent": "opencode2", "model": None, "effort": None},
         ]
         assigned = json.loads(call("--assign", json.dumps(batch[:-1], ensure_ascii=False)))
         assert len(assigned) == 5
         assert assigned[0]["args"] == ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"]
-        assert assigned[3]["args"] == ["--agent", "codex", "--model", "gpt-6.3-astra"]
+        assert assigned[3]["args"] == ["--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"]
+        assert assigned[4]["args"] == ["--agent", "opencode", "--model", "deepseek/deepseek-v4-pro"]
+        # Unprofiled models emit a soft warning rather than blocking.
+        assert any("No local profile" in w for w in assigned[0]["warnings"])
         call("--assign", json.dumps(batch), fail=True)
 
-        # Difficulty describes the work. The manager chooses any supported effort.
-        custom = dict(batch[2], difficulty="复杂联调", effort="low")
-        chosen = json.loads(call("--assign", json.dumps([custom])))[0]
-        assert chosen["difficulty"] == custom["difficulty"]
-        assert chosen["args"][-2:] == ["--effort", "low"]
-        call("--assign", json.dumps([dict(custom, effort="invalid")]), fail=True)
+        # Profiles and agent notes are optional, incremental, and exposed by --whitelist and --list.
+        update({
+            "codex": {
+                "note": "Reliable terminal sandbox",
+                "profiles": {
+                    "gpt-6.3-astra": {"tier": "high", "cost": "high", "note": "Strong root-cause debugging"},
+                },
+            },
+            "opencode": {
+                "profiles": {
+                    "deepseek/deepseek-v4-pro": {"tier": "low", "cost": "low", "note": "Fast low-cost scan"},
+                },
+            },
+        })
+        listed_prof = json.loads(call("--list"))["agents"]
+        assert listed_prof["codex"]["agent_note"] == "Reliable terminal sandbox"
+        assert listed_prof["codex"]["models"][0]["profile"] == {"tier": "high", "cost": "high", "note": "Strong root-cause debugging"}
+        # Well-matched profiled assignment produces zero warnings.
+        clean_row = json.loads(call("--assign", json.dumps([batch[2]])))[0]
+        assert "warnings" not in clean_row
+        # Clear mismatch produces soft warnings without blocking.
+        mismatched = json.loads(call("--assign", json.dumps([
+            {"role": "Quick Check", "domain": "code", "difficulty": "low", "agent": "codex", "model": "gpt-6.3-astra", "effort": "max"},
+            {"role": "Hard Debug", "domain": "code", "difficulty": "high", "agent": "codex", "model": "gpt-6.3-astra", "effort": "low"},
+            {"role": "Hard Research", "domain": "research", "difficulty": "high", "agent": "opencode", "model": "deepseek/deepseek-v4-pro", "effort": None},
+        ])))
+        assert any("Extreme effort" in w for w in mismatched[0]["warnings"])
+        assert any("High-cost model" in w for w in mismatched[0]["warnings"])
+        assert any("Low effort" in w for w in mismatched[1]["warnings"])
+        assert any("Low-tier model" in w for w in mismatched[2]["warnings"])
+        # Clearing note and profile works cleanly.
+        update({"codex": {"note": None, "profiles": {"gpt-6.3-astra": {"note": ""}}}})
+        cleared = json.loads(call("--list"))["agents"]["codex"]
+        assert "agent_note" not in cleared
+        assert cleared["models"][0]["profile"] == {"tier": "high", "cost": "high"}
+
+        # Models supporting efforts require an explicit effort (no silent null default).
+        call("--assign", json.dumps([dict(batch[3], effort=None)]), fail=True)
+        # Invalid difficulty enum is rejected.
+        call("--assign", json.dumps([dict(batch[2], difficulty="hard")]), fail=True)
+        call("--assign", json.dumps([dict(batch[2], effort="invalid")]), fail=True)
 
         # Typo and existence guards
         invalid_cases = [
@@ -206,7 +244,7 @@ def test_plan():
         assert "brand-new" not in listed
         assert [m["id"] for m in listed["codex"]["models"]] == ["gpt-6.3-astra"]
         assert [m["id"] for m in listed["opencode"]["models"]] == [hw["model"], "huawei/new"]
-        upgraded = dict(batch[3], model="gpt-6.4-astra")
+        upgraded = dict(batch[3], model="gpt-6.4-astra", effort=None)
         call("--assign", json.dumps([upgraded]), fail=True)
         assert wl_file.read_bytes() == before
         update({"codex": {"models": {upgraded["model"]: True}}})
@@ -238,6 +276,9 @@ def test_plan():
             {"claude": {"enabled": False}, "ghost": {"enabled": True}},
             {"codex": {"models": {"missing": True}}},
             {"codex": {"enabled": 1}},
+            {"codex": {"note": 123}},
+            {"codex": {"profiles": {"gpt-6.3-astra": {"tier": "flagship"}}}},
+            {"codex": {"profiles": {"missing-model": {"tier": "high"}}}},
             {"opencode": {"models": {batch[4]["model"]: True}}},
             *[{"opencode": {"prefixes": x}} for x in ["/", ["/"], ["*"], ["huawei"], [""]]],
         ]:

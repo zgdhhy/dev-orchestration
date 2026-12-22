@@ -1,61 +1,62 @@
-## 运行手册（Orca）
+## Operations Runbook (Orca)
 
-固定工作目录，使用 Orca 当前 Run。除本机白名单，技能不写入任何长期数据。目录、任务说明、依赖、审查条件和报告仅在本轮内存或对话上下文中使用。不要另建任务文件、日志或数据库。
+Keep the working directory fixed and use the current Orca Run. Aside from the local whitelist, this skill persists no long-term data. Keep catalogs, task packets, dependencies, audit gates, and reports purely in memory or conversation context — do not create extra task files, logs, or databases.
 
-### 派发前
+### Before Dispatching
 
-每轮从当前工作区运行 `python3 "$SKILL_DIR/scripts/plan.py" --list`。首次派发与改派、返修、审查均须用 `--assign '<JSON>'` 生成参数。每次调用实时查询，整批共用一次目录并重新读取授权。不可用时检查工作区与登录状态，无已授权候选则暂停。禁止退回未知默认型号。
+Start each round from the current workspace with `python3 "$SKILL_DIR/scripts/plan.py" --list`. Generate dispatch arguments with `--assign '<JSON>'` for initial dispatches, reassignments, rework, and audits alike. Every invocation queries the live catalog and reloads permissions once for the whole batch. If unavailable, check workspace and login status; pause if no authorized candidates exist. Never fall back to an unknown default model.
 
-每次预演或派发都按角色选定具体型号。以下为参数格式示例，实际使用目录中的 ID。每项保留六个字段，`difficulty` 是主控的简短描述，`effort` 可用模型支持的档位或 null（默认）。无档位时填 null。
+Choose an explicit model and effort per role for both dry-runs and real dispatches. Below is the schema example; substitute real IDs from the catalog. Every entry requires all six fields: `difficulty` must be one of `low`, `medium`, `high`, or `extreme`; `effort` must be an explicit supported level when the model exposes `efforts`, or `null` only when `efforts` is empty. Before every subsequent `--assign` (downstream tasks, rework, follow-ups, or audits), independently re-evaluate `difficulty` from the latest evidence rather than inheriting the prior task's tier (e.g., downgrade once a root cause is isolated to a localized fix; upgrade on hidden coupling or P0/P1 failures), and note changes like `high -> low` or `medium -> high`. Review any `warnings` returned by `--assign` before launching.
 
 ```bash
-python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"接口开发","domain":"code","difficulty":"跨模块联调","agent":"实际Agent","model":"实际型号","effort":null}]'
+python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"API Engineer","domain":"code","difficulty":"medium","agent":"actual-agent","model":"actual-model","effort":"medium"}]'
 ```
 
-预演到参数和任务说明校验为止。目录不可用时说明限制，假设示例须明确标明。实际派发时将每项返回的 `args` 作为独立参数交给 Orca，禁止自行拼接绕过授权。按官方指南使用 `orchestration worker-start --environment local --worktree current --spec-file -`，隔离工作树时使用对应工作树。校验失败不得启动。
+Dry-runs stop after validating dispatch arguments and task packets. If the catalog is unavailable, note the limitation and label any hypothetical example explicitly. For real dispatches, pass each returned `args` item as separate CLI arguments to Orca — never hand-assemble flags to bypass permissions. Follow Orca's official guide using `orchestration worker-start --environment local --worktree current --spec-file -` (or the target isolated worktree). Never launch if validation fails.
 
-**按需检查依赖**：存在前置任务时，主控维护当前版本已验收任务 ID，放在批次顶层 `completed`，每个任务用 `depends_on` 列出直接依赖，无依赖可省略。只提交已就绪任务。同批任务不能互为前置。下例中接口契约已完成，前后端可并行。完成记录由主控据回执核实，脚本只检查所声明的 ID。上游变更时撤销过期完成记录及受影响的下游记录，返修使用新 ID 并标明对应原任务。无就绪任务且无在途工作时检查缺失依赖和环路，重拆或先解决阻塞。
+**Dependency checks (when needed)**: When prerequisites exist, maintain the list of accepted task IDs for the current revision in top-level `completed`, and list each task's direct prerequisites in `depends_on` (omit if none). Submit only ready tasks; tasks in the same batch cannot depend on each other. In the example below, the API contract is complete so backend and frontend run in parallel. The coordinator verifies completed receipts; the script only checks declared IDs. When an upstream deliverable changes, revoke stale completed IDs and affected downstream IDs, and give rework tasks new IDs referencing the original task. If no tasks are ready and nothing is in flight, inspect for missing dependencies or cycles, then re-decompose or clear blockers first.
 
-**授权维护**：`--whitelist` 只读查看实时目录。仅在用户明确授权后使用 `--set-whitelist '<增量JSON>'`。只修改指定的 Agent 和字段，未指定的型号开关持续保留。以下为格式示例，须换成用户确认的范围。
-- 精确授权示例 `{"agent-a":{"enabled":true,"models":{"model-x":true}}}`。首次启用须打开 Agent 开关并指定型号。仅打开开关会恢复已有授权，不授权未知型号。
-- 渠道授权示例 `{"agent-b":{"enabled":true,"prefixes":["provider/"],"models":{"provider/excluded":false}}}`。非空前缀列表限定可用渠道，匹配的新型号自动纳入，单项禁用优先。修改前缀时传入确认后的完整列表，传 `[]` 恢复精确授权，先核对原有型号开关。
-- 禁用 Agent 用 `{"agent-a":{"enabled":false}}`，不清除其型号设置。允许全部关闭。更新后对照返回结果复核。
+**Permission & profile maintenance**: `--whitelist` inspects the live catalog read-only (including any local `agent_note` and model `profile`). Run `--set-whitelist '<incremental JSON>'` only after explicit user authorization; it updates only the specified agents and fields while preserving all other model toggles and profiles. Substitute the user's confirmed scope into these formats:
+- Exact model allowlist: `{"agent-a":{"enabled":true,"models":{"model-x":true}}}`. First-time enablement must turn on `enabled` and specify models; enabling an agent alone restores prior toggles without authorizing unknown models.
+- Channel prefix allowlist: `{"agent-b":{"enabled":true,"prefixes":["provider/"],"models":{"provider/excluded":false}}}`. Non-empty `prefixes` restricts the agent to matching channels, automatically admitting new models in those channels while explicit `false` denials always win. Pass the full confirmed prefix list when changing prefixes, or `[]` to return to exact model allowlisting (verify prior model toggles first).
+- Optional runtime notes & model profiles: `{"agent-a":{"note":"Reliable code sandbox","profiles":{"model-x":{"tier":"high","cost":"high","note":"Strong root-cause debugging"}}}}`. `tier` and `cost` accept `low`, `medium`, or `high`; profiles never auto-enable models. Pass `null` or `""` to clear a note or profile.
+- Disable an agent: `{"agent-a":{"enabled":false}}` (preserves its model settings and profiles; disabling all agents is allowed). Verify the returned state after every update.
 
-每批（含参谋、审查、补证和返修）将以下结构的 JSON 经标准输入传给 `python3 "$SKILL_DIR/scripts/tasks.py" prepare`。纯文本、研究和只读任务设 `write` 为空数组，省略 `interfaces` 和 `contracts`，直接在回报中交付。共享依赖可以是术语表、统计口径、引用规范或接口。以下为软件任务示例：
+For every batch (including advisors, audits, evidence gathering, and rework), pipe JSON with the following schema via stdin to `python3 "$SKILL_DIR/scripts/tasks.py" prepare`. For text-only, research, and read-only tasks, set `write` to `[]`, omit `interfaces` and `contracts`, and deliver directly in the worker's report. Shared dependencies may be glossaries, metric definitions, citation rules, or API contracts. Software example:
 ```json
-{"completed":["contract_v1"],"contracts":{"profile":{"version":"v1","owner":"api","input":"GET /profile","output":"200 {user_id: string}","errors":"404 未找到"}},"tasks":[
-{"id":"api","depends_on":["contract_v1"],"role":"接口开发","goal":"实现 profile","write":["src/api"],"context":"参考 src/types，仅处理已登录用户","interfaces":["profile"],"accept":"接口测试覆盖 200 和 404"},
-{"id":"ui","depends_on":["contract_v1"],"role":"界面开发","goal":"显示用户标识","write":["src/ui"],"context":"复用已有布局","interfaces":["profile"],"accept":"验证正常和空态"}]}
+{"completed":["contract_v1"],"contracts":{"profile":{"version":"v1","owner":"api","input":"GET /profile","output":"200 {user_id: string}","errors":"404 Not Found"}},"tasks":[
+{"id":"api","depends_on":["contract_v1"],"role":"API Engineer","goal":"Implement profile endpoint","write":["src/api"],"context":"Reference src/types; authenticated users only","interfaces":["profile"],"accept":"API tests cover 200 and 404"},
+{"id":"ui","depends_on":["contract_v1"],"role":"UI Engineer","goal":"Display user identifier","write":["src/ui"],"context":"Reuse existing layout","interfaces":["profile"],"accept":"Verify populated and empty states"}]}
 ```
-引用同一份契约，包含字段、类型、单位、兼容性和错误语义。跨任务接口必须明确唯一负责人，变更时先暂停受影响任务，升版并通知所有消费者。工具检查同批显式路径相交，主控另查符号链接、已运行任务和共享生成文件。冲突改为串行或使用独立工作树隔离后再集成。
+All consumers reference the same contract covering fields, types, units, compatibility, and error semantics. Every cross-task interface must have a single owner; on breaking changes, pause affected tasks, bump the version, and notify all consumers. The script checks explicit path overlap within the batch; the coordinator additionally checks symlinks, in-flight tasks, and shared generated files. Resolve write conflicts by serializing or isolating in separate worktrees before integration.
 
-`prepare` 成功后返回任务 ID 到说明文本的映射。也可用 `prepare --task api` 输入同一整批 JSON，校验全部任务后只输出 api 的说明。先核对退出码和非空输出，再将对应说明原文经标准输入交给 `worker-start --spec-file -`。每个执行者只接收自己的任务和引用的契约。参谋与审查的 `write` 为空。审查上下文包含差异定位、基线和必测项。工具不强制文件系统权限。
+`prepare` returns a map of task IDs to task packets. Use `prepare --task api` with the same full batch JSON to validate the entire batch and print only `api`'s packet. Verify exit code 0 and non-empty stdout, then pipe the exact packet via stdin to `worker-start --spec-file -`. Each worker receives only its own task and referenced contracts. Advisors and auditors must have `write: []`. Audit context includes diff pointers, baseline, and required checks. The script does not enforce OS filesystem permissions.
 
-### 中断恢复
+### Interruption & Recovery
 
-仅在当前会话维护任务映射、契约版本、基线与待解决项。恢复时按 Orca 官方指南核对 `run-current`、`worker-list` 和 `worker-show`，以 Orca 实际状态为准。无响应不等于失败，按回执 `next` 和回调处理，禁止反复轮询。未知状态先查明，禁止重复派发。服务中断、限流或额度报错时保留部分改动，核实最新尝试已结束，按 Orca 官方 `orchestration` 技能的 `references/recovery-and-cleanup.md` 处理，在本轮内改派其次可用模型继续推进。冲突先保护用户改动再由主控协调，不得自行 reset、强停或清空工作区。
+Maintain task mappings, contract versions, baseline, and open items only in the current session. On recovery, check `run-current`, `worker-list`, and `worker-show` per Orca's official guide and treat Orca's live state as the source of truth. Silence is not failure — follow receipt `next` instructions and callbacks instead of polling in a loop. Clarify unknown state before re-dispatching; never duplicate dispatches. On service outage, rate limit, or quota error, preserve partial edits, confirm the latest attempt has ended, follow `references/recovery-and-cleanup.md` in Orca's `orchestration` skill, and reassign to another available authorized model within the same round. On conflicts, protect user changes first and coordinate centrally — never reset, force-stop, or wipe a workspace unilaterally.
 
-### 独立审计
+### Independent Audit
 
-拆解阶段把每个验收条件映射到可验证行为。并行审计时，将每项专项检查列入 `required`，由独立审计负责人复核各项报告并提交完整结论。保留所有阻断问题和缺证项，分歧由审计者依据复现结果解决。参与方案产出、测试编写或返修的会话均计入产出者。阶段检查不能代替最终审查。集成后主控在当前会话中先固定 `gate`，再派发全新独立审查会话。`revision` 标识审查的确切成果：纯文本用固定消息 ID 或正文摘要，文档用版本号或文件摘要，代码任务使用实际提交号（存在未提交改动时还要包含待审文件内容摘要，覆盖新增文件）。主控在审查前后复核版本，任何成果变化都要更新 `gate` 并复审。`developers` 和 `reviewer` 使用真实唯一会话 ID，包含参与实现、集成修改和返修的所有人员。
+Map every acceptance criterion to observable behavior during decomposition. For parallel specialized audits, list each check in `required` and have a lead independent auditor synthesize all reports into a complete verdict. Keep every blocking finding and evidence gap; resolve disagreements via reproduction. Any session that produced deliverables, wrote tests, or performed rework counts as a producer. Interim checks never replace the final audit. After integration, fix the `gate` in the current session, then dispatch a brand-new independent audit session. `revision` identifies the exact artifact under review: a fixed message ID or content hash for plain text, version or file digest for documents, or git commit SHA (plus a digest of uncommitted/untracked files when dirty) for code. Re-check `revision` before and after the audit; any change invalidates the gate and requires re-auditing. `developers` and `reviewer` must use real, unique session IDs covering everyone who implemented, integrated, or reworked the artifact.
 ```json
-{"kind":"general","revision":"实际版本","developers":["执行会话ID"],"required":["成果审查","需求验收","关键结论复核"]}
+{"kind":"general","revision":"actual-revision","developers":["worker-session-id"],"required":["Deliverable Review","Requirement Verification","Key Claims Fact-Check"]}
 ```
-- 通用任务显式填 `kind` 为 `general`，核心项为`成果审查`和`需求验收`。`developers` 字段表示所有产出者。按需求追加具体验收项，不能用一句总评代替。低风险核对关键要求，中风险增加交叉核查，高风险独立复现关键结论并检查失败后果。只要求适用于当前任务的证据。
-- 研究核实来源、时效及引文是否支持结论。写作与翻译对照原意、事实、受众和格式。分析复算指标并核实数据口径。规划核查约束、资源和可行性。创意与设计按用户要求检查表现和交付规格。其他领域由主控按目标定义可观察标准。
-- 软件任务用 `kind` 为 `code`，核心项为`代码审查`和`验收测试`。独立检查差异、边界、错误处理、权限与数据安全、模块集成、质量和回归，涉及界面时核实操作流程，按风险执行适用的构建、测试和实测。混合任务用 `general` 并追加各部分必测项，包括涉及软件时的`代码审查`及`验收测试`。不得修改成果或弱化标准。
-- 主控将上述条件和审查者实际回报组合成 `{"gate":条件对象,"report":回报对象}`，通过标准输入交给 `python3 "$SKILL_DIR/scripts/tasks.py" review`。仅当输出的 `verdict` 为“通过”且当前版本未变时交付。命令失败或中断后无法确认本轮审查时，核实在途任务，必要时重新独立审查，禁止推定通过。`checks` 的键必须覆盖 `required`，状态为 `pass`、`fail` 或 `blocked`。`evidence` 记录命令或操作、预期、实际、退出码或证据位置。以下为未完成示例：
+- General tasks set `kind: "general"` with core checks `Deliverable Review` and `Requirement Verification`. Append task-specific checks instead of using a single blanket summary. Scale rigor to risk: check key requirements for low risk, add cross-checks for medium risk, and independently reproduce key conclusions and failure modes for high risk. Require only evidence applicable to the task.
+- Research verifies sources, recency, and whether citations support claims. Writing/translation checks fidelity, facts, audience, and formatting. Analysis recalculates metrics and checks definitions. Planning validates constraints, resources, and feasibility. Design checks visual quality and delivery specs. Other domains define observable criteria from the user's goal.
+- Software tasks set `kind: "code"` with core checks `Code Review` and `Acceptance Testing`. Independently inspect diffs, edge cases, error handling, auth/data safety, integration, quality, and regressions; verify user flows for UI work; run appropriate builds, tests, and live checks scaled to risk. Hybrid tasks use `general` and append domain checks including `Code Review` and `Acceptance Testing` when code is involved. Auditors must not edit deliverables or lower standards.
+- Combine the gate and the auditor's actual report as `{"gate": gateObj, "report": reportObj}` and pipe via stdin to `python3 "$SKILL_DIR/scripts/tasks.py" review`. Deliver only when `verdict` is `"pass"` and the current revision is unchanged. If the command fails or an interruption leaves the audit state uncertain, check in-flight tasks and re-audit if needed — never assume pass. `checks` keys must cover `required`, each with `status` in `pass`, `fail`, or `blocked`, and `evidence` recording commands/actions, expected vs. actual results, exit codes, or artifact pointers. Incomplete example:
 ```json
-{"revision":"实际版本","reviewer":"审查会话ID","checks":{"成果审查":{"status":"pass","evidence":"列出实际检查范围和结论"},"需求验收":{"status":"blocked","evidence":"缺少原始材料"}},"findings":[]}
+{"revision":"actual-revision","reviewer":"auditor-session-id","checks":{"Deliverable Review":{"status":"pass","evidence":"Listed inspected scope and conclusions"},"Requirement Verification":{"status":"blocked","evidence":"Missing source material"}},"findings":[]}
 ```
-- `findings` 每项含 `severity` 和 `detail`，写明文件位置、复现步骤、影响、建议及责任任务。`P0` 严重数据或安全风险，`P1` 核心行为错误或违反验收，均阻断。`P2` 非关键改进，`P3` 建议，随报告披露。任何必测失败均不通过。缺项、无证据、环境阻塞为未验证，不能进入通过状态。格式错误或版本不符退回补报。工具只检查结构，主控必须核实证据真实性。
-- 修复时保留原失败用例，复跑该用例、相关回归和新版必测项，沿用两轮上限。环境阻塞不消耗返修轮次。通过后交给用户人工验收，列出实际证据、风险和验收步骤。
+- Each item in `findings` includes `severity` and `detail` (file location, reproduction steps, impact, recommendation, and responsible task). `P0` (critical data/security risk) and `P1` (core defect or unmet acceptance criterion) block delivery; `P2` (minor improvement) and `P3` (suggestion) are disclosed in the report. Any failed required check fails the review. Missing checks, missing evidence, or environment blockers yield `unverified` and cannot pass. Reject malformed reports or revision mismatches for resubmission. The script checks structure only — the coordinator must verify evidence authenticity.
+- On rework, keep failing cases and re-run them alongside regressions and updated required checks within the two-round limit. Environment blockers do not consume rework rounds. Once passed, hand off to the user for final acceptance with actual evidence, residual risks, and verification steps.
 
-### 跨平台编排对话清理
+### Cross-Platform Worker Session Cleanup
 
-使用 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex（`.jsonl` 与 `state_*.sqlite`）、OpenCode、Claude Code、Antigravity 与 Orca 历史库（`agent-session-domain.db`）的编排子会话：
+Use `python3 -B "$SKILL_DIR/scripts/sessions.py"` to manage orchestration worker sessions across Codex (`.jsonl` and `state_*.sqlite`), OpenCode, Claude Code, Antigravity, and Orca's domain DB (`agent-session-domain.db`):
 
-- **扫描预览**：`python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]`。基于 Orca 调度血缘（`worker-show` → `agent-session-domain.db` 的 `providerHandleChain`）直接定位各平台底层原生 ID（`source: "lineage"`），并对未在派发列表中的历史/离线记录读取域库首轮消息兜底（`source: "domain"`），自动区分已核验（`ready`）、运行中/打开中（`active`）与缺失派发记录的旧会话（`unverified`）。
-- **确认后清理**：默认预演，经用户确认后加 `--execute` 执行：
-  - 一键清理已结束的底层子会话：`python3 -B "$SKILL_DIR/scripts/sessions.py" clean --execute`（可用 `--dispatches` 仅清本轮、`--archive` 仅归档 Codex、`--include-unverified` 经确认后一并清理旧记录）。
-  - 清理 Orca 历史面板记录：Orca 运行中会自动跳过并提示；完全退出 Orca 后执行 `python3 -B "$SKILL_DIR/scripts/sessions.py" clean --agents orca --execute`（自动备份后原子删除）。
+- **Scan & preview**: `python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]`. Resolves native provider IDs primarily via Orca dispatch lineage (`worker-show` → `agent-session-domain.db` `providerHandleChain`, `source: "lineage"`), with domain-DB first-prompt fallback (`source: "domain"`) for aged-out or offline sessions. Classifies each item as `ready`, `active`, or `unverified`.
+- **Clean after confirmation**: Dry-run by default; pass `--execute` only after explicit user confirmation:
+  - Clean finished CLI worker sessions: `python3 -B "$SKILL_DIR/scripts/sessions.py" clean --execute` (optional: `--dispatches` for the current run, `--archive` for Codex archiving, `--include-unverified` after human review of aged-out records).
+  - Clean Orca history DB records: automatically skipped while Orca is running; after fully quitting Orca, run `python3 -B "$SKILL_DIR/scripts/sessions.py" clean --agents orca --execute` (creates a SQLite backup before atomic deletion).

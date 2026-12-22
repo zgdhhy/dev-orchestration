@@ -68,14 +68,22 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 ```json
 {
-  "agent-a": {"enabled": true, "models": {"model-x": true}},
+  "agent-a": {
+    "enabled": true,
+    "note": "终端与代码编辑稳定",
+    "models": {"model-x": true},
+    "profiles": {
+      "model-x": {"tier": "high", "cost": "high", "note": "适合根因调试与高风险审计"}
+    }
+  },
   "agent-b": {"enabled": true, "prefixes": ["provider/"], "models": {"provider/excluded": false}}
 }
 ```
 
-- `enabled` 控制整个 Agent。关闭会保留原有授权，允许关闭最后一个 Agent。
+- `enabled` 控制整个 Agent。关闭会保留原有授权与画像，允许关闭最后一个 Agent。
 - 省略 `prefixes` 或传入空数组时，仅允许 `models` 中明确标为 `true` 的型号。
 - 非空 `prefixes` 限定可用渠道，按区分大小写的完整前缀匹配。只有用户明确允许整个渠道时才设置。匹配的现有和未来型号均可用，单项 `false` 始终优先。前缀外的型号即使曾启用也不能派发。
+- `note`（Agent 运行时备注）和 `profiles`（模型可选画像：`tier`/`cost` 为 `low|medium|high`，`note` 为擅长或避坑备注）仅作为主控按难度平衡效果与额度的本机参考，不会自动开启授权；未配置时同样可正常派发。
 - 查看、派发、模型下架或重新上线不会修改文件。用户显式调整后，下一次派发校验也会读取最新授权。
 
 ## 6. 跨平台编排对话管理

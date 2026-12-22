@@ -306,15 +306,15 @@ def scan_all(cli=None, agents=None, dispatches=None):
     did_counts = Counter(h[1] for h in hits)
     for orca_sid, did, tid, txt in hits:
         if orca_stopped and worker_records is None:
-            reason = None if did_counts[did] == 1 else "本地会话不唯一"
+            reason = None if did_counts[did] == 1 else "Non-unique local session"
         elif worker_records is None:
-            reason = "Orca 派发目录不可用"
+            reason = "Orca dispatch registry unavailable"
         elif did not in worker_records:
-            reason = "未找到派发记录"
+            reason = "Dispatch record not found"
         elif worker_records[did] is None or did_counts[did] != 1:
-            reason = "派发记录或本地会话不唯一"
+            reason = "Non-unique dispatch or local session"
         elif worker_records[did].get("taskId") != tid:
-            reason = "任务 ID 不匹配"
+            reason = "Task ID mismatch"
         else:
             reason = None
         for item in _emit_session_items(orca_sid, domain_records[orca_sid], did, tid, "domain", txt, wanted, active, open_tabs, orca_root, orca_db, idx, verified=(reason is None), reason=reason):
@@ -326,9 +326,9 @@ def scan_all(cli=None, agents=None, dispatches=None):
 def _delete_orca_agy(item):
     orca_root, sess_dir, conv_dir, cid = Path(item["_orca_root"]).resolve(), Path(item["_session_dir"]), Path(item["_conv_dir"]), item["id"]
     if sess_dir.is_symlink() or sess_dir.parent.resolve() != orca_root or conv_dir.is_symlink() or conv_dir.parent.resolve() != (sess_dir / "brain").resolve():
-        raise ValueError(f"路径校验失败，拒绝删除: {item['target']}")
+        raise ValueError(f"Path verification failed; refusing to delete: {item['target']}")
     if Path(os.getenv("ORCA_CHAT_SCRATCH_DIR") or "").name == sess_dir.name:
-        raise ValueError(f"属于当前主控会话，禁止删除: {item['target']}")
+        raise ValueError(f"Belongs to current coordinator session; refusing to delete: {item['target']}")
 
     other_brains = [p for p in (sess_dir / "brain").iterdir() if p.is_dir() and p.name != cid]
     conv_store = sess_dir / "conversations"
@@ -411,30 +411,30 @@ def _delete_orca_db(db_path, orca_root, session_ids):
 def clean_sessions(targets=None, dispatches=None, agents=None, archive=False, include_unverified=False, execute=False, cli=None):
     all_items = scan_all(cli=cli, agents=agents, dispatches=dispatches)
     by_target = {x["target"]: x for x in all_items}
-    can_unv = lambda x: include_unverified and x.get("reason") == "未找到派发记录"
+    can_unv = lambda x: include_unverified and x.get("reason") == "Dispatch record not found"
 
     if targets:
         selected = []
         for t in dict.fromkeys(targets):
             if t not in by_target:
-                raise ValueError(f"目标 '{t}' 未命中 Orca 编排子会话，已拒绝操作")
+                raise ValueError(f"Target '{t}' did not match an Orca worker session; refused")
             selected.append(by_target[t])
     else:
         selected = [x for x in all_items if not x["active"] and (x["verified"] or can_unv(x))]
     if not selected:
-        raise ValueError("没有可清理的编排子会话")
+        raise ValueError("No cleanable orchestration worker sessions found")
 
     running_pid, skipped_orca, runnable = _orca_running_pid(), [], []
     for x in selected:
         if x["active"]:
-            raise ValueError(f"目标 '{x['target']}' 仍在运行或处于打开状态，禁止清理")
+            raise ValueError(f"Target '{x['target']}' is still running or open; refused")
         if not x["verified"] and not can_unv(x):
-            raise ValueError(f"目标 '{x['target']}' 无法核实（{x.get('reason')}），禁止清理")
+            raise ValueError(f"Target '{x['target']}' is unverified ({x.get('reason')}); refused")
         if archive and x["agent"] != "codex":
-            raise ValueError(f"目标 '{x['target']}' 不支持归档，仅 codex 支持 --archive")
+            raise ValueError(f"Target '{x['target']}' does not support archiving; --archive is codex-only")
         if x["agent"] == "orca" and running_pid is not None:
             if targets or agents == ["orca"]:
-                raise ValueError(f"检测到 Orca 正在运行（PID {running_pid}），请先完全退出 Orca 后再执行: python3 -B {Path(__file__).resolve()} clean --agents orca --execute")
+                raise ValueError(f"Orca is running (PID {running_pid}); quit Orca completely, then run: python3 -B {Path(__file__).resolve()} clean --agents orca --execute")
             skipped_orca.append(x)
             continue
         runnable.append(x)
@@ -473,7 +473,7 @@ def clean_sessions(targets=None, dispatches=None, agents=None, archive=False, in
         out["backups"] = backups
     if skipped_orca:
         out["skipped_orca"] = len(skipped_orca)
-        out["hint"] = f"Orca 正在运行（PID {running_pid}），已跳过 {len(skipped_orca)} 条 Orca 历史库记录；完全退出 Orca 后执行: python3 -B {Path(__file__).resolve()} clean --agents orca --execute"
+        out["hint"] = f"Orca is running (PID {running_pid}); skipped {len(skipped_orca)} Orca DB session(s). Quit Orca completely, then run: python3 -B {Path(__file__).resolve()} clean --agents orca --execute"
     return out
 
 
@@ -483,14 +483,14 @@ def _csv(v):
 
 def main():
     if os.getenv("DEV_ORCHESTRATION_WORKER"):
-        raise SystemExit("受派执行者禁止管理或清理其他对话")
+        raise SystemExit("Dispatched workers must not manage or clean other sessions")
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cli", help="显式指定 Orca CLI 路径")
+    p.add_argument("--cli", help="Explicit Orca CLI path")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sp = sub.add_parser("scan", help="只读扫描编排子会话")
+    sp = sub.add_parser("scan", help="Read-only scan of orchestration worker sessions")
     sp.add_argument("--agents")
     sp.add_argument("--dispatches")
-    cp = sub.add_parser("clean", help="清理已结束的编排子会话（默认预演，加 --execute 执行）")
+    cp = sub.add_parser("clean", help="Clean finished worker sessions (dry-run by default; pass --execute to apply)")
     cp.add_argument("--agents")
     cp.add_argument("--targets")
     cp.add_argument("--dispatches")

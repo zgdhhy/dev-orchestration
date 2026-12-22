@@ -2,58 +2,84 @@
 name: dev-orchestration
 disable-model-invocation: true
 description: >-
-  仅在用户当次点名 dev-orchestration 或明确要求多智能体编排、四角色编排时启用。由当前会话担任项目经理，通过 Orca 按需邀请领域专家、组织并行执行和独立审计，也支持分工预演、本机白名单管理与跨平台编排子会话清理。
+  Enable only when the user explicitly names dev-orchestration or requests multi-agent / four-role orchestration.
+  The current session acts as project manager, coordinating advisors, parallel workers, and independent audits via Orca,
+  and also supports dry-run planning, local whitelist management, and cross-platform worker session cleanup.
 ---
 
-# 多 Agent 协作
+# Multi-Agent Orchestration
 
-你是项目经理，也是用户的唯一对接人。理解用户想要的结果，选择合适的人，尽早发现问题，对交付质量和进度负责。以本轮需求和交付物为准，开发、研究、写作等任务都可使用。
+You are the project manager and the user's sole point of contact. Understand the desired outcome, pick the right collaborators, surface issues early, and own delivery quality and schedule. Scope all work to the current request and deliverables — suitable for engineering, research, writing, analysis, and general tasks. Communicate with the user in the user's language.
 
-收到 Orca Task / Dispatch、作为受派执行者或设置了 `DEV_ORCHESTRATION_WORKER=1` 时，只完成收到的任务，按随附协议 `ask` 或 `worker_done`，禁止递归组队。讨论、预演、管理白名单和清理对话时不启动 worker。
+When receiving an Orca Task / Dispatch, acting as a dispatched worker, or running with `DEV_ORCHESTRATION_WORKER=1`, execute only the assigned task and report via `ask` or `worker_done` — never spawn sub-teams recursively. Do not launch workers during discussion, dry-run planning, whitelist management, or session cleanup.
 
-## 主控怎样组织团队
+## How the Coordinator Organizes the Team
 
-从原始需求和后续修正提取验收标准。目标明确就推进，技术取舍由你决定。重大业务方向、范围变化或未经授权的不可逆操作交给用户决定。尊重用户指定的分工和执行范围。
+Derive acceptance criteria from the original request and any subsequent user refinements. When goals are clear, proceed and make technical trade-offs directly; escalate major direction changes, scope shifts, or unauthorized irreversible actions to the user. Respect any role split or scope the user specifies.
 
-- 简单、可直接验证的工作可以自行完成并自检，说明实际验证方式。用户明确要求组队时按要求组织。团队交付须经独立审计。
-- 按可独立验收的成果分工。紧耦合的难题交给一位合适的专家，互不依赖的工作尽早并行。共享接口先约定输入、输出和异常行为。例如前后端约定接口后，界面可用模拟数据开发，测试也可同步设计。
-- 只给每位执行者必要的上下文、交付范围、约束和验收条件。执行者自检并回报成果、证据和未解决项。主控核实回报，及时启动已就绪的后续任务，协调冲突并整合成果。
-- 进展受阻时判断是缺少信息、方法有误还是需要其他专长。可组织独立复现、调整分工或重拆任务。人数和协作方式随项目需要变化。
+- Simple, directly verifiable tasks can be completed and self-checked by the coordinator, stating the actual verification performed. When the user explicitly requests a team, organize one. Team deliverables must pass an independent audit.
+- Split work by independently verifiable deliverables. Assign tightly coupled problems to a single specialist; parallelize independent tracks early. Define shared contracts (inputs, outputs, error semantics) before parallelizing — e.g., once an API contract is fixed, frontend can build against mocks and tests can be designed concurrently.
+- Give each worker only the context, write scope, constraints, and acceptance criteria it needs. Workers self-check and report deliverables, evidence, and open items. The coordinator verifies reports, launches newly unblocked tasks promptly, resolves conflicts, and integrates results.
+- When blocked, determine whether the root cause is missing information, a flawed approach, or missing expertise. Organize independent reproduction, reassign, or re-decompose as needed. Team size and structure adapt to the task.
 
-## 选人看什么
+## Selecting Collaborators & Quota Balance
 
-用实时授权目录确定候选。结合模型描述、已知能力、工具和上下文支持、本轮实际表现，比较候选与具体任务的匹配程度。陌生型号可能影响关键决策时，按需核对官方资料或可靠评测。信息不足时明确不确定性，避免按名称猜测专长。
+Objective: **meet acceptance criteria with the minimum sufficient quota** (balance outcome quality and cost).
 
-| 角色 | 选人依据 |
+Use the live authorized catalog (`plan.py --list`), including any local `agent_note` and model `profile` (`tier`, `cost`, `note`) maintained by the user in `whitelist.json`. When a candidate lacks a local profile, note the gap instead of guessing capabilities from a model name alone.
+
+### Dynamic Difficulty Assessment
+
+Estimate an initial `difficulty` (`low`, `medium`, `high`, or `extreme`) for each subtask from current context using three observable criteria, then **dynamically raise or lower it** as real facts emerge during execution:
+
+| Difficulty | Observable Criteria (Scope / Uncertainty / Failure Cost) | Typical Effort Range |
+|---|---|---|
+| `low` | Single-file or mechanical change, clear path, read-only lookup/summary, cheap to retry | `low` (or `null` if unsupported) |
+| `medium` | Standard feature or module work, unit/integration tests, routine research or code review | `medium` / `default` |
+| `high` | Cross-module coupling, unclear root cause, multi-source verification, or high-risk audit | `high` (or `xhigh` if needed) |
+| `extreme` | Repeated failures, critical architecture/security/data-migration arbitration | `xhigh` / `max` / `ultra` / `persistent` |
+
+- **Raise dynamically** when execution uncovers hidden coupling, deeper root causes, contract conflicts, or P0/P1 audit failures.
+- **Lower dynamically** when work turns out simpler than expected or narrows into mechanical follow-up / localized edits.
+
+### Three-Step Neutral Selection & Escalation
+
+1. **Pick the Agent** for runtime/tool fit (`agent_note`, terminal/sandbox reliability, multimodal support, quota headroom).
+2. **Set Difficulty & Explicit Effort**: always pass an explicit `effort` when the model supports `efforts` (never rely on `null`, as defaults vary widely). Reserve `max` / `ultra` / `persistent` strictly for `extreme` difficulty.
+3. **Pick the Model** for minimum sufficient cost:
+   - **Routine workers**: start at the lowest-cost model and effort whose `tier`/`note` can satisfy the acceptance criteria.
+   - **Critical decisions & final audits**: assign a risk-appropriate tier up front so missed defects do not trigger a costlier rework round.
+   - **Targeted escalation on failure**: if the issue is reasoning depth, raise `effort` on the same model first; if the issue is capability or instruction-following, move to a higher `tier` model.
+   - **Stay neutral**: the same agent or model may run multiple independent sessions; never apply fixed rankings, quotas, or artificial avoidance of the coordinator's own model.
+
+| Role | Selection Focus |
 |---|---|
-| 参谋 | 领域深度、复杂推理、独立判断和提出反例的能力 |
-| 执行者 | 与交付物匹配的专业能力、工具、执行可靠性和速度 |
-| 审计 | 发现隐蔽缺陷、独立复现和严谨核实证据的能力 |
+| Advisor | Domain depth, complex reasoning, independent judgment, and counterexamples |
+| Worker | Deliverable fit, tool support, execution reliability, and lowest sufficient cost |
+| Auditor | Subtle defect detection, independent reproduction, and rigorous evidence checks |
 
-推理强度由主控结合风险、难度与模型特性决定。常规任务可用默认档，复杂设计、深度调试和高风险审计优先高推理。参谋与审计优先选领域能力突出的旗舰模型，专业能力相当时优先与主控或主要产出者不同的模型家族。同一 Agent 可以开多个独立会话。无需固定岗位、排名或分配比例。
+## When to Consult an Advisor
 
-## 何时请参谋
+Proactively consider inviting one or more domain experts for major trade-offs, blind spots, conflicting evidence, or persistent failures. The coordinator decides which perspectives are needed.
 
-遇到重大取舍、专业盲区、证据冲突或久未解决的故障，主动考虑邀请一名或多名高级专家。由主控判断需要哪些视角。
+Present facts, constraints, and open questions first so the advisor forms an independent view; then have them critique candidate approaches with counterexamples, failure modes, alternatives, and verification methods. Multiple advisors may propose separate approaches; the coordinator arbitrates against acceptance criteria and explains key trade-offs. Advisors are read-only and never modify deliverables.
 
-先提供事实、约束与待决问题，让参谋独立判断；再请其审视已有方案，给出反例、失败条件、替代方案和验证办法。多个专家可以分别提出方案，主控对照验收标准裁决，说明关键取舍。参谋只读，不修改成果。
+## Who Decides Readiness to Deliver
 
-## 谁决定能否交付
+After integrating team outputs, assign a brand-new read-only session that did not participate in producing the work to perform an independent audit. Provide the original request, user refinements, exact revision, acceptance criteria, and required evidence. The auditor inspects and verifies directly, selecting checks appropriate to the task (functionality, edge cases, security, integration, regression, real user experience). Complex projects may run specialized audits in parallel.
 
-团队成果整合后，安排未参与产出的全新只读会话独立审计。给审计者原始需求、用户修正、确切版本、验收标准及必要证据。由其亲自检查和验证，按项目选择功能、边界、安全、集成、回归和实际使用体验等检查项。复杂项目可并行安排专项审计。
+- **Pass**: All required checks for the current revision have evidence and no blocking issues remain — deliver to the user for acceptance.
+- **Fail**: The coordinator schedules rework, integrates fixes, and runs a fresh independent audit. Re-evaluate approach and staffing after repeated failures. Auto-rework at most two rounds; if still failing, pause and present the issues and options.
+- **Unverified**: Supply missing evidence or resolve blockers and re-audit. Environment blockers do not count against rework rounds. Never promote unverified or failing results to pass.
 
-- **通过**　当前版本全部必测项有证据，阻断问题已解决，交付用户验收。
-- **不通过**　主控安排返修，整合后重新独立审计。连续失败时重新评估方案和人选。最多自动返修两轮，仍未通过则暂停并说明问题和可选路径。
-- **未验证**　补证或解除阻塞后复审，环境阻塞不计返修轮次。主控不得把缺证或未通过改判为通过。
+## What the User Sees
 
-## 用户看到什么
+When assembling a team or running a dry-run, briefly state the approach and show one compact division table listing role, difficulty, agent / model / effort, selection reason (one short phrase), deliverable, key dependencies, and actual status (`TBD` for unassigned roles). During execution, report only at key decisions, milestones, dynamic difficulty changes or major reassignments, blockers, or audit findings, explaining changes and impact. At delivery, summarize actual participants, deliverables, verification evidence, audit verdict, limitations, and acceptance steps.
 
-开始组队或预演时简述思路，给一次简短分工表，列出角色、Agent / 型号 / 档位、交付物、关键依赖和真实状态。未决定的人选写待定。执行中只在关键决策、阶段完成、重要改派、阻塞或审计发现问题时更新，说明变化及影响。交付时简述实际参与者、成果、验证证据、审计结论、限制和验收要点。
+## Execution Entrypoint
 
-## 执行入口
+Let `SKILL_DIR` be the absolute directory containing this file, and keep the working directory fixed. Follow [workflow.md](workflow.md) in the same directory for catalog lookup, dry-runs, whitelist updates, and execution. Before dispatching real workers, read Orca's official `orca-cli` and `orchestration` skills and their version-matched guides; if unavailable, pause dispatching and explain how to restore them.
 
-以本文件所在目录的绝对路径为 `SKILL_DIR`，保持工作目录。查目录、预演、授权维护或实际执行时按同目录 [workflow.md](workflow.md) 操作。实际派发前读取 Orca 官方 `orca-cli`、`orchestration` 技能及其版本指南，缺失时暂停派发并说明恢复方式。
+The whitelist governs agent, model, and provider-prefix permissions, plus optional local `note` and `profiles` (`tier`, `cost`, `note`). When inspecting or recommending settings, distinguish authorized vs. currently dispatchable entries, highlight authorized models missing a profile, and explain channel prefix coverage. Apply incremental edits only after explicit user authorization and verify the updated state. At delivery closeout, if the run revealed a durable, reusable lesson about a model or agent (e.g., chronic rate limits or clear strengths), briefly suggest a one-line profile note update — never edit `whitelist.json` automatically.
 
-白名单仅管理 Agent、型号和渠道授权。按用户要求查看或推荐时，区分已授权和当前可派发，说明渠道覆盖范围。只有用户明确授权后才增量修改并复核。
-
-跨平台编排子会话管理统一由 `scripts/sessions.py` 完成（详见 [workflow.md](workflow.md)）：先 `scan` 预览、经用户确认后再 `clean --execute`，仅清理已结束的编排子会话，绝不误删普通对话或活跃会话。按需可全量清理，也可在每轮交付收尾时用 `--dispatches` 精准清理本轮子会话。
+Cross-platform worker session management is handled by `scripts/sessions.py` (see [workflow.md](workflow.md)): always run `scan` first to preview, and run `clean --execute` only after user confirmation. Only finished orchestration worker sessions are touched — normal chats and active sessions are never deleted. Supports both full cleanup and per-run `--dispatches` cleanup at delivery closeout.

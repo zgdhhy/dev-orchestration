@@ -15,6 +15,10 @@ try:
 except ImportError:
     fcntl = None
 
+DIFFICULTIES = ("low", "medium", "high", "extreme")
+LEVELS = ("low", "medium", "high")
+EXTREME_EFFORTS = {"max", "ultra", "persistent"}
+
 
 @contextmanager
 def _directory_lock(directory):
@@ -33,10 +37,10 @@ def _directory_lock(directory):
 
 def resolve_cli(explicit=None):
     if os.getenv("DEV_ORCHESTRATION_WORKER"):
-        raise SystemExit("受派执行者禁止递归编排")
+        raise SystemExit("Dispatched workers must not orchestrate recursively")
     path = explicit or os.getenv("ORCA_CLI_COMMAND") or shutil.which("orca-ide")
     if not path:
-        raise SystemExit("未检测到可用的 Orca CLI，请在 Orca 会话中使用本技能")
+        raise SystemExit("No usable Orca CLI found; run this skill inside an Orca session")
     try:
         proc = subprocess.run(
             [path, "orchestration", "run-current", "--json"],
@@ -46,9 +50,9 @@ def resolve_cli(explicit=None):
         )
         body = json.loads(proc.stdout) if proc.stdout.strip() else {}
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise SystemExit(f"Orca 会话不可用: {exc}") from exc
+        raise SystemExit(f"Orca session unavailable: {exc}") from exc
     if proc.returncode != 0 or not body.get("ok"):
-        raise SystemExit("当前不在可用的 Orca 编排会话中，请核对 Orca 状态后再试")
+        raise SystemExit("Not in an active Orca orchestration session; check Orca status and retry")
     return path
 
 
@@ -83,7 +87,7 @@ def _normalize_model(raw):
 def catalog(cli):
     code, body = _orca_json(cli, "agent", "installed")
     if code != 0 or not body.get("ok"):
-        raise RuntimeError("无法查询 Orca 已安装的 Agent 列表")
+        raise RuntimeError("Failed to query installed Orca agents")
     installed = body.get("result", {}).get("agents", [])
 
     def inspect_agent(info):
@@ -110,7 +114,7 @@ def catalog(cli):
         err = resp.get("error") or {}
         if err.get("code") == "capability_unsupported":
             entry["model_selection"] = "default_only"
-            entry["note"] = err.get("message") or "使用 Agent 自身默认模型配置"
+            entry["note"] = err.get("message") or "Uses agent default model configuration"
             return entry
 
         entry["model_selection"] = "unavailable"
@@ -138,32 +142,53 @@ def _parse_whitelist(path):
         return {}
     raw = json.loads(text)
     if not isinstance(raw, dict):
-        raise ValueError("whitelist.json 必须为 JSON 对象")
+        raise ValueError("whitelist.json must be a JSON object")
     for agent, cfg in raw.items():
         _validate_rule(agent, cfg)
     return raw
 
 
+def _validate_profile(agent, mid, prof):
+    if prof is None:
+        return
+    if not isinstance(prof, dict) or not prof or set(prof) - {"tier", "cost", "note"}:
+        raise ValueError(f"{agent}.profiles.{mid} only supports tier, cost, and note")
+    for key in ("tier", "cost"):
+        if key in prof and prof[key] is not None and prof[key] not in LEVELS:
+            raise ValueError(f"{agent}.profiles.{mid}.{key} must be one of {LEVELS}")
+    if "note" in prof and prof["note"] is not None and not isinstance(prof["note"], str):
+        raise ValueError(f"{agent}.profiles.{mid}.note must be a string")
+
+
 def _validate_rule(agent, cfg):
     if not isinstance(agent, str) or not agent or agent != agent.strip():
-        raise ValueError("无效的 Agent ID")
-    if not isinstance(cfg, dict) or not cfg or set(cfg) - {"enabled", "models", "prefixes"}:
-        raise ValueError(f"{agent} 仅支持 enabled、models 和 prefixes")
+        raise ValueError("Invalid agent ID")
+    if not isinstance(cfg, dict) or not cfg or set(cfg) - {"enabled", "models", "prefixes", "note", "profiles"}:
+        raise ValueError(f"{agent} only supports enabled, models, prefixes, note, and profiles")
     if not isinstance(cfg.get("enabled", False), bool):
-        raise ValueError(f"{agent}.enabled 必须为布尔值")
+        raise ValueError(f"{agent}.enabled must be a boolean")
+    if "note" in cfg and cfg["note"] is not None and not isinstance(cfg["note"], str):
+        raise ValueError(f"{agent}.note must be a string")
     models = cfg.get("models", {})
     if not isinstance(models, dict) or not all(
         isinstance(mid, str) and mid and mid == mid.strip() and isinstance(flag, bool)
         for mid, flag in models.items()
     ):
-        raise ValueError(f"{agent}.models 必须为模型 ID 到布尔值的映射")
+        raise ValueError(f"{agent}.models must map model IDs to booleans")
     prefixes = cfg.get("prefixes", [])
     if not isinstance(prefixes, list) or not all(
         isinstance(prefix, str) and prefix.endswith("/") and len(prefix) > 1
         and not any(c.isspace() or c in "*?[]" for c in prefix)
         for prefix in prefixes
     ):
-        raise ValueError(f"{agent}.prefixes 必须是以 / 结尾的渠道前缀数组")
+        raise ValueError(f"{agent}.prefixes must be an array of channel prefixes ending with '/'")
+    profiles = cfg.get("profiles", {})
+    if not isinstance(profiles, dict):
+        raise ValueError(f"{agent}.profiles must be a JSON object")
+    for mid, prof in profiles.items():
+        if not isinstance(mid, str) or not mid or mid != mid.strip():
+            raise ValueError(f"Invalid model ID in {agent}.profiles")
+        _validate_profile(agent, mid, prof)
 
 
 def _write_whitelist(path, toggles):
@@ -183,26 +208,35 @@ def _allowed(cfg, mid):
     return flag is True
 
 
+def _attach_profile(model, profiles):
+    prof = profiles.get(model["id"])
+    return dict(model, profile=prof) if prof else dict(model)
+
+
 def whitelist_view(data, rules):
     """Show discovery and effective permissions without changing stored rules."""
     agents = {}
     for agent, info in data["agents"].items():
         cfg = rules.get(agent, {})
         enabled = cfg.get("enabled", False)
+        profiles = cfg.get("profiles", {})
         models = [
-            dict(m, enabled=enabled and _allowed(cfg, m["id"]))
+            dict(_attach_profile(m, profiles), enabled=enabled and _allowed(cfg, m["id"]))
             for m in info.get("models", [])
         ]
-        agents[agent] = dict(info, enabled=enabled, prefixes=cfg.get("prefixes", []),
-                             models=models, dispatchable=info["model_selection"] == "explicit"
-                             and any(m["enabled"] for m in models))
+        entry = dict(info, enabled=enabled, prefixes=cfg.get("prefixes", []),
+                     models=models, dispatchable=info["model_selection"] == "explicit"
+                     and any(m["enabled"] for m in models))
+        if cfg.get("note"):
+            entry["agent_note"] = cfg["note"]
+        agents[agent] = entry
     return {"whitelist_path": str(whitelist_path()), "agents": agents}
 
 
 def update_whitelist(data, patch):
     """Only explicit edits change permissions. Discovery never prunes saved IDs."""
     if not isinstance(patch, dict) or not patch:
-        raise ValueError("--set-whitelist 需要非空 JSON 对象")
+        raise ValueError("--set-whitelist requires a non-empty JSON object")
     path = whitelist_path()
     with _directory_lock(path.parent):
         rules = _parse_whitelist(path)
@@ -210,19 +244,46 @@ def update_whitelist(data, patch):
             _validate_rule(agent, delta)
             info = data["agents"].get(agent)
             if info is None and agent not in rules:
-                raise ValueError(f"未知 Agent '{agent}'")
+                raise ValueError(f"Unknown agent '{agent}'")
             cfg = rules.setdefault(agent, {"enabled": False})
             if "enabled" in delta:
                 cfg["enabled"] = delta["enabled"]
             if "prefixes" in delta:
                 cfg["prefixes"] = delta["prefixes"]
+            if "note" in delta:
+                note = delta["note"].strip() if isinstance(delta["note"], str) else ""
+                if note:
+                    cfg["note"] = note
+                else:
+                    cfg.pop("note", None)
             visible = {m["id"] for m in (info or {}).get("models", [])}
             for mid, flag in delta.get("models", {}).items():
                 if mid not in visible and mid not in cfg.get("models", {}):
-                    raise ValueError(f"未知模型 '{agent}/{mid}'")
+                    raise ValueError(f"Unknown model '{agent}/{mid}'")
                 cfg.setdefault("models", {})[mid] = flag
                 if flag and not _allowed(cfg, mid):
-                    raise ValueError(f"模型 '{mid}' 超出 {agent} 已授权的渠道范围")
+                    raise ValueError(f"Model '{mid}' is outside authorized channel prefixes for {agent}")
+            for mid, prof in delta.get("profiles", {}).items():
+                known = visible | set(cfg.get("models", {})) | set(cfg.get("profiles", {}))
+                if mid not in known:
+                    raise ValueError(f"Unknown model '{agent}/{mid}'")
+                profs = cfg.setdefault("profiles", {})
+                if prof is None:
+                    profs.pop(mid, None)
+                else:
+                    cur = dict(profs.get(mid, {}))
+                    for k, v in prof.items():
+                        val = v.strip() if isinstance(v, str) else v
+                        if val is None or val == "":
+                            cur.pop(k, None)
+                        else:
+                            cur[k] = val
+                    if cur:
+                        profs[mid] = cur
+                    else:
+                        profs.pop(mid, None)
+                if not profs:
+                    cfg.pop("profiles", None)
         _write_whitelist(path, rules)
     return whitelist_view(data, rules)
 
@@ -233,70 +294,104 @@ def apply_whitelist(data, rules):
         cfg = rules.get(agent, {})
         if not cfg.get("enabled", False) or info.get("model_selection") != "explicit":
             continue
-        models = [m for m in info["models"] if _allowed(cfg, m["id"])]
+        profiles = cfg.get("profiles", {})
+        models = [_attach_profile(m, profiles) for m in info["models"] if _allowed(cfg, m["id"])]
         if models:
-            filtered[agent] = dict(info, models=models)
+            entry = dict(info, models=models)
+            if cfg.get("note"):
+                entry["agent_note"] = cfg["note"]
+            filtered[agent] = entry
     return {"agents": filtered}
+
+
+def _assignment_warnings(agent_id, model_info, difficulty, effort):
+    warnings = []
+    mid = model_info["id"]
+    prof = model_info.get("profile")
+    if not prof:
+        warnings.append(f"No local profile for '{agent_id}/{mid}'; consider setting tier/cost/note via --set-whitelist")
+    if effort in EXTREME_EFFORTS and difficulty != "extreme":
+        warnings.append(f"Extreme effort '{effort}' on '{difficulty}' difficulty; reserve max/ultra/persistent for extreme tasks")
+    elif difficulty == "low" and effort in {"high", "xhigh"}:
+        warnings.append(f"High effort '{effort}' on low difficulty; consider a lower effort to save quota")
+    if difficulty in ("high", "extreme") and effort == "low":
+        warnings.append(f"Low effort on '{difficulty}' difficulty; consider raising effort")
+    if isinstance(prof, dict):
+        if difficulty == "low" and prof.get("cost") == "high":
+            warnings.append(f"High-cost model '{agent_id}/{mid}' on low difficulty; consider a lower-cost model")
+        if difficulty in ("high", "extreme") and prof.get("tier") == "low":
+            warnings.append(f"Low-tier model '{agent_id}/{mid}' on '{difficulty}' difficulty; consider a higher-tier model")
+    return warnings
 
 
 def assign(tasks, data):
     if not isinstance(tasks, list) or not tasks:
-        raise ValueError("请提交非空的任务批次 JSON 数组")
+        raise ValueError("Submit a non-empty JSON array of task assignments")
     agents = data.get("agents", {})
     fields = {"role", "domain", "difficulty", "agent", "model", "effort"}
     rows = []
     for idx, task in enumerate(tasks, 1):
         if not isinstance(task, dict) or set(task) != fields:
-            raise ValueError(f"第 {idx} 项需要 role/domain/difficulty/agent/model/effort 六个字段")
+            raise ValueError(f"Item {idx} must include exactly role, domain, difficulty, agent, model, and effort")
         for key in ("role", "domain", "difficulty", "agent"):
             if not isinstance(task[key], str) or not task[key].strip():
-                raise ValueError(f"第 {idx} 项 {key} 必须为非空字符串")
+                raise ValueError(f"Item {idx} field '{key}' must be a non-empty string")
+
+        difficulty = task["difficulty"].strip()
+        if difficulty not in DIFFICULTIES:
+            raise ValueError(f"Item {idx} difficulty '{difficulty}' must be one of {list(DIFFICULTIES)}")
 
         agent_id = task["agent"].strip()
         model_id = task["model"]
         effort = task["effort"]
         info = agents.get(agent_id)
         if not info or info.get("model_selection") != "explicit":
-            raise ValueError(f"第 {idx} 项 Agent '{agent_id}' 未安装、已被白名单禁用或当前不可用")
+            raise ValueError(f"Item {idx} agent '{agent_id}' is not installed, disabled by whitelist, or unavailable")
 
         flags = ["--agent", agent_id]
         if not isinstance(model_id, str) or not model_id.strip():
-            raise ValueError(f"第 {idx} 项请为 Agent '{agent_id}' 指定具体 model")
+            raise ValueError(f"Item {idx} must specify an explicit model for agent '{agent_id}'")
         by_id = {m["id"]: m for m in info.get("models", [])}
         if model_id not in by_id:
-            raise ValueError(f"第 {idx} 项模型 '{model_id}' 不在 '{agent_id}' 当前可用列表中")
-        choices = by_id[model_id].get("efforts", [])
-        if effort is not None:
-            if not choices:
-                raise ValueError(f"第 {idx} 项模型 '{model_id}' 不支持 effort，请填 null")
+            raise ValueError(f"Item {idx} model '{model_id}' is not available for agent '{agent_id}'")
+        model_info = by_id[model_id]
+        choices = model_info.get("efforts", [])
+        if choices:
+            if effort is None:
+                default_hint = f" (default_effort={model_info['default_effort']})" if model_info.get("default_effort") else ""
+                raise ValueError(f"Item {idx} model '{model_id}' supports effort{default_hint}; specify an explicit value from {choices}")
             if effort not in choices:
-                raise ValueError(f"第 {idx} 项 effort '{effort}' 不可用，可选值: {choices}")
+                raise ValueError(f"Item {idx} effort '{effort}' is invalid; choices: {choices}")
+        elif effort is not None:
+            raise ValueError(f"Item {idx} model '{model_id}' does not support effort; set null")
         flags.extend(["--model", model_id])
         if effort is not None:
             flags.extend(["--effort", effort])
 
-        rows.append(
-            {
-                "role": task["role"].strip(),
-                "domain": task["domain"].strip(),
-                "difficulty": task["difficulty"].strip(),
-                "agent": agent_id,
-                "model": model_id,
-                "effort": effort,
-                "args": flags,
-            }
-        )
+        row = {
+            "role": task["role"].strip(),
+            "domain": task["domain"].strip(),
+            "difficulty": difficulty,
+            "agent": agent_id,
+            "model": model_id,
+            "effort": effort,
+            "args": flags,
+        }
+        warnings = _assignment_warnings(agent_id, model_info, difficulty, effort)
+        if warnings:
+            row["warnings"] = warnings
+        rows.append(row)
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description="Discover Orca agents/models and validate dispatch args.")
-    parser.add_argument("--cli", help="显式指定 Orca CLI 路径")
+    parser.add_argument("--cli", help="Explicit Orca CLI path")
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--list", action="store_true", help="自动发现并返回白名单中已启用的 Orca Agent 与模型")
-    action.add_argument("--assign", type=json.loads, help="校验主控指定的单批派发 JSON 数组并生成 Orca 参数")
-    action.add_argument("--whitelist", action="store_true", help="只读查看本机全部 Agent/模型及当前白名单开关状态")
-    action.add_argument("--set-whitelist", type=json.loads, help="增量更新本机白名单开关 JSON 并返回最新状态")
+    action.add_argument("--list", action="store_true", help="Discover and return whitelist-authorized Orca agents and models")
+    action.add_argument("--assign", type=json.loads, help="Validate a dispatch assignment JSON array and emit Orca CLI args")
+    action.add_argument("--whitelist", action="store_true", help="Inspect all installed agents/models and whitelist status read-only")
+    action.add_argument("--set-whitelist", type=json.loads, help="Apply an incremental whitelist patch JSON and return updated state")
     args = parser.parse_args()
 
     cli = resolve_cli(args.cli)
@@ -310,10 +405,10 @@ def main():
                 output = whitelist_view(raw, rules)
             else:
                 if not raw.get("agents"):
-                    parser.error("当前 Orca 环境中没有已安装的 Agent")
+                    parser.error("No installed agents found in the current Orca environment")
                 data = apply_whitelist(raw, rules)
                 if not data["agents"]:
-                    parser.error("没有可派发的已授权模型。请用 --whitelist 检查授权与工作区")
+                    parser.error("No authorized dispatchable models available; inspect with --whitelist")
                 output = data if args.list else assign(args.assign, data)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
         parser.error(str(exc))
