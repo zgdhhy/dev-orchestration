@@ -6,6 +6,38 @@ import tempfile
 from pathlib import Path
 
 
+def test_review_policy():
+    from tasks import verdict
+
+    required = ["Code Review", "Acceptance Testing", "Windows smoke test"]
+    gate = dict(kind="code", required=required, developers=["author"], revision="r1")
+    checks = {key: dict(status="pass", evidence="verified") for key in required}
+    report = dict(checks=checks, reviewer="reader", revision="r1", findings=[])
+
+    for extra in ({"status": "fail"}, {"status": "blocked"}, {}):
+        checks["Optional lint"] = extra
+        assert verdict(gate, report) == "pass"
+    for severity in ("P2", "P3", "P1", "P0"):
+        report["findings"] = [dict(severity=severity, detail="finding from additional inspection")]
+        assert verdict(gate, report) == ("fail" if severity in ("P0", "P1") else "pass")
+    report["findings"] = []
+
+    checks["Windows smoke test"] = dict(status="na", evidence="macOS host without a Windows runner")
+    assert verdict(gate, report) == "pass"
+    skipped = {key: dict(status="na", evidence="no runner available") for key in required}
+    assert verdict(gate, dict(report, checks=skipped)) == "unverified"
+    assert verdict(gate, dict(report, checks=skipped, findings=[dict(severity="P0", detail="data loss")])) == "fail"
+    for status in ("pass", "na"):
+        for evidence in (None, "", "  ", 1):
+            checks["Windows smoke test"] = dict(status=status, evidence=evidence)
+            assert verdict(gate, report) == "unverified"
+    for status in ("blocked", "unknown"):
+        checks["Windows smoke test"] = dict(status=status, evidence="not executed")
+        assert verdict(gate, report) == "unverified"
+    checks["Acceptance Testing"] = dict(status="fail", evidence="regression reproduced")
+    assert verdict(gate, report) == "fail"
+
+
 def test_flow():
     from tasks import packets, verdict
     task = dict(id="editor", role="Translator", goal="Translate", context="Source text", accept="Faithful", write=[])
@@ -56,6 +88,12 @@ def test_flow():
         call("review", {"gate": missing_kind, "report": report}, reject=True)
         report["checks"] = {k: dict(status="pass", evidence="simulated test") for k in gate["required"]}
         assert review(report) == {"verdict": "pass"}
+        limitation = "Read-only access prevents a live source query"
+        key = "Key Claims Fact-Check"
+        limited = dict(report, checks={**report["checks"], key: dict(status="na", evidence=limitation)})
+        assert review(limited) == {"verdict": "pass", "limitations": {key: limitation}}
+        limited["checks"][key].pop("evidence")
+        assert review(limited) == {"verdict": "unverified"}
         for k, v in [("revision", "old"), ("reviewer", "worker-session-id"), ("reviewer", "worker-session-id ")]:
             review(dict(report, **{k: v}), True)
         report["findings"] = [dict(severity="P1", detail="simulated defect")]
@@ -70,5 +108,6 @@ def test_flow():
 
 
 if __name__ == "__main__":
+    test_review_policy()
     test_flow()
     print("isolated workflow OK")

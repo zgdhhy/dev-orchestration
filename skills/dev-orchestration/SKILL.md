@@ -17,7 +17,7 @@ When receiving an Orca Task / Dispatch, acting as a dispatched worker, or runnin
 
 Derive acceptance criteria from the original request and any subsequent user refinements. When goals are clear, proceed and make technical trade-offs directly; escalate major direction changes, scope shifts, or unauthorized irreversible actions to the user. Respect any role split or scope the user specifies.
 
-- Simple, directly verifiable tasks can be completed and self-checked by the coordinator, stating the actual verification performed. When the user explicitly requests a team, organize one. Team deliverables must pass an independent audit.
+- Simple, directly verifiable tasks can be completed by the coordinator. When the user explicitly requests a team, organize one. Choose review depth by delivery risk, even when multiple workers contribute.
 - Split work by independently verifiable deliverables. Assign tightly coupled problems to a single specialist; parallelize independent tracks early. Define shared contracts (inputs, outputs, error semantics) before parallelizing — e.g., once an API contract is fixed, frontend can build against mocks and tests can be designed concurrently.
 - Give each worker only the context, write scope, constraints, and acceptance criteria it needs. Workers self-check and report deliverables, evidence, and open items. The coordinator verifies reports, launches newly unblocked tasks promptly, resolves conflicts, and integrates results.
 - When blocked, determine whether the root cause is missing information, a flawed approach, or missing expertise. Organize independent reproduction, reassign, or re-decompose as needed. Team size and structure adapt to the task.
@@ -66,11 +66,17 @@ Present facts, constraints, and open questions first so the advisor forms an ind
 
 ## Who Decides Readiness to Deliver
 
-After integrating team outputs, assign a brand-new read-only session that did not participate in producing the work to perform an independent audit. Provide the original request, user refinements, exact revision, acceptance criteria, and required evidence. The auditor inspects and verifies directly, selecting checks appropriate to the task (functionality, edge cases, security, integration, regression, real user experience). Complex projects may run specialized audits in parallel.
+Assess the impact of a mistake at planning and again after integration. Honor explicit user review requirements. Apply the highest relevant risk level even for a small diff.
 
-- **Pass**: All required checks for the current revision have evidence and no blocking issues remain — deliver to the user for acceptance.
-- **Fail**: The coordinator schedules rework, integrates fixes, and runs a fresh independent audit. Re-evaluate approach and staffing after repeated failures. Auto-rework at most two rounds; if still failing, pause and present the issues and options.
-- **Unverified**: Supply missing evidence or resolve blockers and re-audit. Environment blockers do not count against rework rounds. Never promote unverified or failing results to pass.
+| Risk | Typical work | Verification |
+|---|---|---|
+| Low | Routine read-only research or inspection, documentation, local mechanical edits | The coordinator checks each acceptance criterion against evidence and reports what was verified. Skip a separate audit of the reports. |
+| Standard | Routine features, scripts, integrations | One fresh independent read-only reviewer checks acceptance criteria, relevant changes and test results. Prefer a capable, low-cost model with ample quota. |
+| High | Destructive operations, permissions, security, data migration, core architecture | Use a top-tier independent reviewer for full inspection and reproduction of critical behavior and failure modes. Add specialists as needed. |
+
+For independent reviews, follow [workflow.md](workflow.md) to bind evidence to the exact revision. Only substantiated security or data risks (P0), reproducible in-scope defects or explicit acceptance violations (P1) block as findings. Report preferences, minor wording and unrelated pre-existing issues as P2/P3. Extra checks are advisory. Disclose every documented environment exception (`na`) and its impact.
+
+Resolve missing evidence before delivery. After an independent review, the coordinator may close a narrowly scoped, mechanically verifiable correction with fresh evidence under the runbook rules. P0, core logic changes and high-risk rework require a fresh independent audit. Limit automatic rework to two rounds, then present remaining issues and options. Environment blockers do not consume a round.
 
 ## What the User Sees
 

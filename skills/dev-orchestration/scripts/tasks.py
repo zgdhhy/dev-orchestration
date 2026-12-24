@@ -60,7 +60,7 @@ def packets(data):
     return output
 
 
-def verdict(spec, report):
+def review(spec, report):
     developers, reviewer = spec["developers"], report["reviewer"]
     require(isinstance(developers, list) and developers and
             all(nonempty(x) and x == x.strip() for x in developers), "Invalid developer IDs")
@@ -76,29 +76,49 @@ def verdict(spec, report):
     require(isinstance(report["checks"], dict), "Invalid checks format")
     blocked = False
     failed = False
-    for key in set(required) | set(report["checks"]):
+    limitations = {}
+    for key in required:
         check = report["checks"].get(key, {})
         status = check.get("status")
-        failed |= status == "fail"
-        blocked |= status != "pass" or not nonempty(check.get("evidence"))
+        evidence = check.get("evidence")
+        if status == "fail":
+            failed = True
+        elif not nonempty(evidence):
+            blocked = True
+        elif status == "na":
+            limitations[key] = evidence
+        elif status != "pass":
+            blocked = True
+    # An environment exception can cover a specific probe, never the whole review.
+    if limitations.keys() == set(required):
+        blocked = True
+
+    # A blocking finding applies even when discovered outside the required checks.
     require(isinstance(report["findings"], list), "Missing findings list")
     for issue in report["findings"]:
         require(issue["severity"] in ("P0", "P1", "P2", "P3") and nonempty(issue["detail"]), "Invalid finding fields")
         failed |= issue["severity"] in ("P0", "P1")
-    return "fail" if failed else "unverified" if blocked else "pass"
+    result = {"verdict": "fail" if failed else "unverified" if blocked else "pass"}
+    if limitations:
+        result["limitations"] = limitations
+    return result
+
+
+def verdict(spec, report):
+    return review(spec, report)["verdict"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("review", help="Validate gate and report, returning only the verdict")
+    actions.add_parser("review", help="Validate gate and report, returning the verdict and any limitations")
     prepare = actions.add_parser("prepare", help="Validate a task batch and output per-task packets")
     prepare.add_argument("--task", help="Validate the entire batch and print only the specified task packet")
     args = parser.parse_args()
     try:
         data = json.load(sys.stdin)
         if args.action == "review":
-            output = {"verdict": verdict(data["gate"], data["report"])}
+            output = review(data["gate"], data["report"])
         else:
             output = packets(data)
             if args.task is not None:

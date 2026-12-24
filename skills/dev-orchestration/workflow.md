@@ -36,21 +36,64 @@ All consumers reference the same contract covering fields, types, units, compati
 
 Maintain task mappings, contract versions, baseline, and open items only in the current session. On recovery, check `run-current`, `worker-list`, and `worker-show` per Orca's official guide and treat Orca's live state as the source of truth. Silence is not failure — follow receipt `next` instructions and callbacks instead of polling in a loop. Clarify unknown state before re-dispatching; never duplicate dispatches. On service outage, rate limit, or quota error, preserve partial edits, confirm the latest attempt has ended, follow `references/recovery-and-cleanup.md` in Orca's `orchestration` skill, and reassign to another available authorized model within the same round. On conflicts, protect user changes first and coordinate centrally — never reset, force-stop, or wipe a workspace unilaterally.
 
-### Independent Audit
+### Review by Delivery Risk
 
-Map every acceptance criterion to observable behavior during decomposition. For parallel specialized audits, list each check in `required` and have a lead independent auditor synthesize all reports into a complete verdict. Keep every blocking finding and evidence gap; resolve disagreements via reproduction. Any session that produced deliverables, wrote tests, or performed rework counts as a producer. Interim checks never replace the final audit. After integration, fix the `gate` in the current session, then dispatch a brand-new independent audit session. `revision` identifies the exact artifact under review: a fixed message ID or content hash for plain text, version or file digest for documents, or git commit SHA (plus a digest of uncommitted/untracked files when dirty) for code. Re-check `revision` before and after the audit; any change invalidates the gate and requires re-auditing. `developers` and `reviewer` must use real, unique session IDs covering everyone who implemented, integrated, or reworked the artifact.
+Map each acceptance criterion to observable evidence. Choose the review level in [SKILL.md](SKILL.md) based on consequences, independently of task difficulty or team size. Escalate if the scope or risk grows. Honor any explicit user requirement for an independent review or a particular test.
+
+- **Low risk** — The coordinator checks sources, output or the local diff, runs relevant checks, and reports the results and gaps. This completes routine read-only inspections even with several contributors. Skip the auditor dispatch and `tasks.py review`. Identify the result as a self-check.
+- **Standard risk** — Dispatch one new read-only auditor after integration. Focus on acceptance criteria, changed behavior, key diffs and test evidence. Reproduce doubtful results. Prefer an authorized, adequately capable model with ample quota, such as a medium-tier OpenCode `huawei/` model when the live catalog and local profile support it.
+- **High risk** — Use an authorized top-tier independent auditor. Inspect the full affected scope, integration, regressions, edge cases, permissions and data safety as applicable. Independently reproduce critical paths and failure modes in a safe environment. For parallel specialist reviews, have a lead auditor consolidate evidence, preserve blockers and settle disagreements by reproduction.
+
+#### Independent Audit
+
+For standard and high risk, set the gate after integration and before dispatch. Give the reviewer the original request, refinements, baseline, exact revision, acceptance criteria and required checks. Use real, distinct session IDs. Include everyone who produced, integrated or reworked the artifact or wrote tests in `developers`. The `reviewer` must be a fresh read-only session independent of all producers.
+
+Bind `revision` to a fixed message ID or content digest for text, a version or file digest for documents, or a commit SHA plus a digest of any uncommitted and untracked changes for code. Check it before and after review. A changed revision invalidates the old verdict. Follow the correction rules below and never relabel an old report.
+
 ```json
 {"kind":"general","revision":"actual-revision","developers":["worker-session-id"],"required":["Deliverable Review","Requirement Verification","Key Claims Fact-Check"]}
 ```
-- General tasks set `kind: "general"` with core checks `Deliverable Review` and `Requirement Verification`. Append task-specific checks instead of using a single blanket summary. Scale rigor to risk: check key requirements for low risk, add cross-checks for medium risk, and independently reproduce key conclusions and failure modes for high risk. Require only evidence applicable to the task.
-- Research verifies sources, recency, and whether citations support claims. Writing/translation checks fidelity, facts, audience, and formatting. Analysis recalculates metrics and checks definitions. Planning validates constraints, resources, and feasibility. Design checks visual quality and delivery specs. Other domains define observable criteria from the user's goal.
-- Software tasks set `kind: "code"` with core checks `Code Review` and `Acceptance Testing`. Independently inspect diffs, edge cases, error handling, auth/data safety, integration, quality, and regressions; verify user flows for UI work; run appropriate builds, tests, and live checks scaled to risk. Hybrid tasks use `general` and append domain checks including `Code Review` and `Acceptance Testing` when code is involved. Auditors must not edit deliverables or lower standards.
-- Combine the gate and the auditor's actual report as `{"gate": gateObj, "report": reportObj}` and pipe via stdin to `python3 "$SKILL_DIR/scripts/tasks.py" review`. Deliver only when `verdict` is `"pass"` and the current revision is unchanged. If the command fails or an interruption leaves the audit state uncertain, check in-flight tasks and re-audit if needed — never assume pass. `checks` keys must cover `required`, each with `status` in `pass`, `fail`, or `blocked`, and `evidence` recording commands/actions, expected vs. actual results, exit codes, or artifact pointers. Incomplete example:
+
+- Use `kind: "general"` with `Deliverable Review` and `Requirement Verification`. Add applicable checks for source support and recency, factual accuracy, translation fidelity, calculations, feasibility or design specifications.
+- Use `kind: "code"` with `Code Review` and `Acceptance Testing`. Include relevant tests, builds and UI flows. For hybrid work use `general` and include both code checks too.
+- Put acceptance-critical checks in `required` before dispatch. Separate platform-specific probes from checks that can run locally. Keep the scope fixed during review.
+
+Pipe `{"gate": gateObj, "report": reportObj}` via stdin to `python3 "$SKILL_DIR/scripts/tasks.py" review`. The following incomplete report returns `unverified`.
+
 ```json
 {"revision":"actual-revision","reviewer":"auditor-session-id","checks":{"Deliverable Review":{"status":"pass","evidence":"Listed inspected scope and conclusions"},"Requirement Verification":{"status":"blocked","evidence":"Missing source material"}},"findings":[]}
 ```
-- Each item in `findings` includes `severity` and `detail` (file location, reproduction steps, impact, recommendation, and responsible task). `P0` (critical data/security risk) and `P1` (core defect or unmet acceptance criterion) block delivery; `P2` (minor improvement) and `P3` (suggestion) are disclosed in the report. Any failed required check fails the review. Missing checks, missing evidence, or environment blockers yield `unverified` and cannot pass. Reject malformed reports or revision mismatches for resubmission. The script checks structure only — the coordinator must verify evidence authenticity.
-- On rework, keep failing cases and re-run them alongside regressions and updated required checks within the two-round limit. Environment blockers do not consume rework rounds. Once passed, hand off to the user for final acceptance with actual evidence, residual risks, and verification steps.
+
+#### Evidence and Findings
+
+Each required check records `status` and nonempty `evidence` such as actions, expected and actual results, exit codes or artifact pointers. The coordinator verifies the evidence and the scope of any exception.
+
+| Status | Meaning for a required check |
+|---|---|
+| `pass` | The reviewer verified the expected behavior. |
+| `fail` | A demonstrated defect or unmet criterion fails the review. |
+| `blocked` | Evidence is unavailable. Missing checks, unknown statuses and missing evidence for `pass` or `na` also leave the review `unverified`. |
+| `na` | An objective OS, hardware or read-only restriction prevents this specific probe. Record the concrete reason, affected scope and any substitute evidence. Disclose the limitation and residual risk at delivery. |
+
+For example, `"Windows smoke test":{"status":"na","evidence":"Only macOS is available. Local tests passed. Windows launch remains untested."}` permits a qualified pass. Keep a mandatory user test or an unverified safety-critical requirement `blocked`. Never use `na` for a known failure or missing source material. If every required check is skipped, the review remains `unverified` unless a blocker makes it fail. The CLI returns documented exceptions in `limitations` keyed by check name. A skipped check must never be described as tested.
+
+Only `required` check statuses affect the verdict. Keep extra results for context. Record any substantive blocker found by **any** check in `findings` with `severity` and `detail` covering location, evidence or reproduction steps, impact, responsible task and suggested fix.
+
+- **P0** blocks for substantiated critical security or data loss risks.
+- **P1** blocks for a reproducible in-scope functional defect or demonstrable violation of an explicit acceptance criterion.
+- **P2/P3** cover minor improvements and suggestions. Style preferences, wording polish, subjective grading differences and unrelated legacy issues stay advisory. They cannot justify failing a required check by themselves.
+
+#### Delivery and Corrections
+
+A failed required check or P0/P1 takes precedence over missing evidence. For `unverified`, obtain the missing evidence and resubmit for the same revision. Resolve invalid reports, command errors or uncertain audit state before relying on a verdict. Deliver an independently audited revision only on `pass`. Disclose advisory findings and limitations.
+
+After a completed standard review, the coordinator may close a small correction without another session when **all** of the following hold.
+
+1. The entire delta is isolated and mechanically verifiable, such as a wording or line reference fix, or a local bug with a deterministic regression test. No P0, core logic change, new risk or expanded scope is involved.
+2. All unaffected requirements have valid evidence. Identify the old and new revisions, inspect the complete delta, reproduce any original failure, and rerun the affected checks and relevant regressions against the new revision.
+3. Record commands or inspection steps, results and any remaining limitations. Every blocker is resolved and no unexplained gaps remain. Report the original audit outcome and the coordinator's verification separately. Never submit the coordinator as the independent reviewer.
+
+Otherwise, including high-risk rework, P0 fixes, core changes or uncertain impact, create a new gate and dispatch a fresh independent auditor. Preserve failing cases for regression tests. Limit automatic rework to two rounds, including coordinator corrections. If defects persist, present the issues and options. Environment blockers do not consume a round.
 
 ### Cross-Platform Worker Session Cleanup
 
