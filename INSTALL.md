@@ -62,7 +62,7 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 在 Orca 工作区中，使用 `python3 "$SKILL_DIR/scripts/plan.py" --whitelist` 查看实时目录，`--list` 仅展示可派发项。无法指定型号的 Agent（`default_only`）仅供查看。每次调用实时查询目录。
 
-首次使用先按 [README](README.md#首次授权与预演) 通过对话授权。主控在用户确认后用 `--set-whitelist` 增量更新。
+首次使用先按 [README](README.md#首次授权与预演) 通过对话授权。新建白名单或调整模型时，主控会先查询实时目录与公开模型评测榜（如 Artificial Analysis、SWE-bench、Terminal-Bench、LMArena 等），结合你的本机额度情况给出推荐配置与模型 `note` 草案，经你核对确认后再用 `--set-whitelist` 增量写入。
 
 唯一授权文件是 `~/.config/dev-orchestration/whitelist.json`，不随 Git 同步。文件不存在、为空或没有授权时禁止派发。升级时保留已有开关。以下示例分别展示精确授权与渠道授权。
 
