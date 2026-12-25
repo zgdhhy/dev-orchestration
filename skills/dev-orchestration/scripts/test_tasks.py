@@ -38,10 +38,74 @@ def test_review_policy():
     assert verdict(gate, report) == "fail"
 
 
-def test_flow():
-    from tasks import packets, verdict
-    task = dict(id="editor", role="Translator", goal="Translate", context="Source text", accept="Faithful", write=[])
-    assert "Translator" in packets({"tasks": [task]})["editor"]
+def test_revision():
+    script = str(Path(__file__).resolve().with_name("tasks.py"))
+
+    def run_rev(*opts, cwd):
+        proc = subprocess.run(
+            [sys.executable, "-B", script, "revision", *opts],
+            cwd=cwd,
+            text=True,
+            capture_output=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        # Non-git directory hashes files deterministically.
+        empty = json.loads(run_rev(cwd=root))
+        assert empty == {"kind": "files", "revision": "files.empty", "file_count": 0}
+        (root / "doc.md").write_text("v1\n", encoding="utf-8")
+        r_file_1 = json.loads(run_rev(cwd=root))
+        assert r_file_1["kind"] == "files" and r_file_1["file_count"] == 1
+        assert run_rev("--plain", cwd=root) == r_file_1["revision"]
+        (root / "doc.md").write_text("v2\n", encoding="utf-8")
+        r_file_2 = json.loads(run_rev(cwd=root))
+        assert r_file_2["revision"] != r_file_1["revision"]
+
+        # Git repository tracks clean HEAD, staged edits, unstaged edits, and untracked files.
+        git_env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="Test",
+            GIT_AUTHOR_EMAIL="test@example.com",
+            GIT_COMMITTER_NAME="Test",
+            GIT_COMMITTER_EMAIL="test@example.com",
+        )
+
+        def git(*args):
+            proc = subprocess.run(["git", *args], cwd=root, env=git_env, text=True, capture_output=True)
+            assert proc.returncode == 0, proc.stderr
+            return proc.stdout.strip()
+
+        git("init")
+        unborn = json.loads(run_rev(cwd=root))
+        assert unborn["kind"] == "git" and unborn["head"] == "unborn" and unborn["dirty"] is True
+
+        git("add", "doc.md")
+        git("commit", "-m", "initial")
+        head = git("rev-parse", "HEAD")
+        clean = json.loads(run_rev(cwd=root))
+        assert clean == {"kind": "git", "revision": head, "head": head, "dirty": False}
+
+        # Untracked file changes revision deterministically.
+        (root / "notes.txt").write_text("draft 1\n", encoding="utf-8")
+        dirty_1 = json.loads(run_rev(cwd=root))
+        assert dirty_1["dirty"] is True and dirty_1["revision"].startswith(head + "+dirty.")
+        assert json.loads(run_rev(cwd=root)) == dirty_1
+
+        (root / "notes.txt").write_text("draft 2\n", encoding="utf-8")
+        dirty_2 = json.loads(run_rev(cwd=root))
+        assert dirty_2["revision"] != dirty_1["revision"]
+
+        # Explicit --paths hashes only the targeted artifact.
+        scoped = json.loads(run_rev("--paths", "doc.md", cwd=root))
+        assert scoped["kind"] == "files" and scoped["file_count"] == 1
+
+
+def test_review_cli():
+    from tasks import verdict
+
     for kind, keys in [("code", ["Code Review", "Acceptance Testing"]),
                        ("general", ["Deliverable Review", "Requirement Verification", "Translation Check"])]:
         spec = dict(kind=kind, required=keys, developers=["author"], revision="r1")
@@ -50,64 +114,51 @@ def test_flow():
         assert verdict(spec, report) == "pass"
         checks.pop(keys[-1])
         assert verdict(spec, report) == "unverified"
+
     examples = [json.loads(x.split('```')[0]) for x in
                 (Path(__file__).resolve().parents[1] / "workflow.md").read_text().split('```json')[1:]]
-    batch, gate, report = examples
+    gate, report = examples
     with tempfile.TemporaryDirectory() as tmp:
-        def call(action, data, *opts, reject=False):
-            args = [sys.executable, "-B", str(Path(__file__).resolve().with_name("tasks.py")), action, *opts]
+        def call(action, data, reject=False):
+            args = [sys.executable, "-B", str(Path(__file__).resolve().with_name("tasks.py")), action]
             proc = subprocess.run(args, cwd=tmp, env=dict(os.environ, HOME=tmp),
                                   input=json.dumps(data), text=True, capture_output=True)
             if reject:
                 assert proc.returncode != 0 and not proc.stdout
                 return
             assert proc.returncode == 0, proc.stderr
-            return proc.stdout.rstrip() if opts else json.loads(proc.stdout)
+            return json.loads(proc.stdout)
 
-        def review(current, reject=False):
+        def review_call(current, reject=False):
             return call("review", {"gate": gate, "report": current}, reject=reject)
 
-        dependent = dict(task, depends_on=["source"])
-        call("prepare", {"tasks": [dependent]}, reject=True)
-        call("prepare", {"tasks": [dict(task, id="source"), dependent]}, reject=True)
-        ready = {"tasks": [dependent], "completed": ["source"]}
-        assert "editor" in call("prepare", ready)
-        call("prepare", dict(ready, completed=["source", "editor"]), reject=True)
-        call("prepare", dict(ready, completed="source"), reject=True)
-        bundle = call("prepare", batch)
-        assert set(bundle) == {"api", "ui"}
-        assert "Reuse existing layout" not in bundle["api"]
-        assert "GET /profile" in bundle["api"]
-        assert call("prepare", batch, "--task", "api") == bundle["api"]
-        call("prepare", batch, "--task", "missing", reject=True)
-        batch["tasks"][1]["write"] = ["src/api/sub"]
-        call("prepare", batch, "--task", "api", reject=True)
-        assert review(report) == {"verdict": "unverified"}
+        assert review_call(report) == {"verdict": "unverified"}
         missing_kind = dict(gate)
         missing_kind.pop("kind")
         call("review", {"gate": missing_kind, "report": report}, reject=True)
         report["checks"] = {k: dict(status="pass", evidence="simulated test") for k in gate["required"]}
-        assert review(report) == {"verdict": "pass"}
+        assert review_call(report) == {"verdict": "pass"}
         limitation = "Read-only access prevents a live source query"
         key = "Key Claims Fact-Check"
         limited = dict(report, checks={**report["checks"], key: dict(status="na", evidence=limitation)})
-        assert review(limited) == {"verdict": "pass", "limitations": {key: limitation}}
+        assert review_call(limited) == {"verdict": "pass", "limitations": {key: limitation}}
         limited["checks"][key].pop("evidence")
-        assert review(limited) == {"verdict": "unverified"}
+        assert review_call(limited) == {"verdict": "unverified"}
         for k, v in [("revision", "old"), ("reviewer", "worker-session-id"), ("reviewer", "worker-session-id ")]:
-            review(dict(report, **{k: v}), True)
+            review_call(dict(report, **{k: v}), True)
         report["findings"] = [dict(severity="P1", detail="simulated defect")]
-        assert review(report) == {"verdict": "fail"}
+        assert review_call(report) == {"verdict": "fail"}
         report["findings"] = []
         report["checks"]["Requirement Verification"]["status"] = "fail"
-        assert review(report) == {"verdict": "fail"}
+        assert review_call(report) == {"verdict": "fail"}
         report["checks"]["Requirement Verification"]["status"] = "pass"
-        assert review(report) == {"verdict": "pass"}
+        assert review_call(report) == {"verdict": "pass"}
         assert not (Path(tmp) / ".local").exists()
         assert not [f for f in Path(tmp).rglob("*") if f.is_file() and "com.apple.python" not in f.parts]
 
 
 if __name__ == "__main__":
     test_review_policy()
-    test_flow()
+    test_revision()
+    test_review_cli()
     print("isolated workflow OK")

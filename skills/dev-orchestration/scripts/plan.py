@@ -84,11 +84,14 @@ def _normalize_model(raw):
     return item
 
 
-def catalog(cli):
+def catalog(cli, agent_ids=None):
     code, body = _orca_json(cli, "agent", "installed")
     if code != 0 or not body.get("ok"):
         raise RuntimeError("Failed to query installed Orca agents")
     installed = body.get("result", {}).get("agents", [])
+    if agent_ids is not None:
+        wanted = set(agent_ids)
+        installed = [info for info in installed if info.get("id") in wanted]
 
     def inspect_agent(info):
         agent_id = info["id"]
@@ -328,14 +331,21 @@ def assign(tasks, data):
     if not isinstance(tasks, list) or not tasks:
         raise ValueError("Submit a non-empty JSON array of task assignments")
     agents = data.get("agents", {})
-    fields = {"role", "domain", "difficulty", "agent", "model", "effort"}
+    required_fields = {"role", "difficulty", "agent", "model", "effort"}
     rows = []
     for idx, task in enumerate(tasks, 1):
-        if not isinstance(task, dict) or set(task) != fields:
-            raise ValueError(f"Item {idx} must include exactly role, domain, difficulty, agent, model, and effort")
-        for key in ("role", "domain", "difficulty", "agent"):
+        if not isinstance(task, dict) or not required_fields.issubset(task):
+            raise ValueError(f"Item {idx} must include role, difficulty, agent, model, and effort")
+        for key in ("role", "difficulty", "agent"):
             if not isinstance(task[key], str) or not task[key].strip():
                 raise ValueError(f"Item {idx} field '{key}' must be a non-empty string")
+        raw_domain = task.get("domain")
+        if raw_domain is None:
+            domain = "general"
+        elif isinstance(raw_domain, str) and raw_domain.strip():
+            domain = raw_domain.strip()
+        else:
+            raise ValueError(f"Item {idx} field 'domain' must be a non-empty string when provided")
 
         difficulty = task["difficulty"].strip()
         if difficulty not in DIFFICULTIES:
@@ -370,7 +380,7 @@ def assign(tasks, data):
 
         row = {
             "role": task["role"].strip(),
-            "domain": task["domain"].strip(),
+            "domain": domain,
             "difficulty": difficulty,
             "agent": agent_id,
             "model": model_id,
@@ -399,17 +409,29 @@ def main():
         if args.set_whitelist is not None:
             output = update_whitelist(catalog(cli), args.set_whitelist)
         else:
-            raw = catalog(cli)
             rules = _parse_whitelist(whitelist_path())
             if args.whitelist:
-                output = whitelist_view(raw, rules)
-            else:
+                output = whitelist_view(catalog(cli), rules)
+            elif args.list:
+                raw = catalog(cli)
                 if not raw.get("agents"):
                     parser.error("No installed agents found in the current Orca environment")
                 data = apply_whitelist(raw, rules)
                 if not data["agents"]:
                     parser.error("No authorized dispatchable models available; inspect with --whitelist")
-                output = data if args.list else assign(args.assign, data)
+                output = data
+            else:
+                if not isinstance(args.assign, list) or not args.assign:
+                    raise ValueError("Submit a non-empty JSON array of task assignments")
+                requested = {
+                    t["agent"].strip()
+                    for t in args.assign
+                    if isinstance(t, dict) and isinstance(t.get("agent"), str) and t["agent"].strip()
+                }
+                # Query only the agents referenced by this batch instead of rescanning every installed client.
+                raw = catalog(cli, agent_ids=requested)
+                data = apply_whitelist(raw, rules)
+                output = assign(args.assign, data)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(output, ensure_ascii=False, indent=2))

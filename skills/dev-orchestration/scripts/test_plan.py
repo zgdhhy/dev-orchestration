@@ -28,6 +28,10 @@ if args[:2] == ["agent", "installed"]:
 
 if args[:2] == ["agent", "models"]:
     agent = args[args.index("--agent") + 1]
+    log_path = os.environ.get("MOCK_MODELS_LOG")
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(agent + "\\n")
     entry = state["models"][agent]
     if entry.get("unsupported"):
         print(json.dumps({"ok": False, "error": {"code": "capability_unsupported", "message": f"Agent {agent} does not support --model at launch."}}))
@@ -95,11 +99,13 @@ def test_plan():
         }
         state_file.write_text(json.dumps(state), encoding="utf-8")
 
+        models_log = root / "models_calls.log"
         env = dict(
             HOME=tmp,
             PATH=os.environ.get("PATH", ""),
             ORCA_CLI_COMMAND=str(mock_cli),
             MOCK_STATE=str(state_file),
+            MOCK_MODELS_LOG=str(models_log),
             LANG="C.UTF-8",
         )
 
@@ -180,9 +186,17 @@ def test_plan():
         listed_prof = json.loads(call("--list"))["agents"]
         assert listed_prof["codex"]["agent_note"] == "Reliable terminal sandbox"
         assert listed_prof["codex"]["models"][0]["profile"] == {"tier": "high", "cost": "high", "note": "Strong root-cause debugging"}
-        # Well-matched profiled assignment produces zero warnings.
+        # Well-matched profiled assignment produces zero warnings and only scans referenced agents.
+        models_log.write_text("", encoding="utf-8")
         clean_row = json.loads(call("--assign", json.dumps([batch[2]])))[0]
         assert "warnings" not in clean_row
+        assert models_log.read_text(encoding="utf-8").splitlines() == ["codex"]
+        # Optional domain and extra metadata fields do not block assignment.
+        relaxed = json.loads(call("--assign", json.dumps([
+            {"role": "Quick Check", "difficulty": "medium", "agent": "codex", "model": "gpt-6.3-astra", "effort": "medium", "note": "extra metadata"}
+        ])))[0]
+        assert relaxed["domain"] == "general"
+        assert relaxed["args"] == ["--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"]
         # Clear mismatch produces soft warnings without blocking.
         mismatched = json.loads(call("--assign", json.dumps([
             {"role": "Quick Check", "domain": "code", "difficulty": "low", "agent": "codex", "model": "gpt-6.3-astra", "effort": "max"},

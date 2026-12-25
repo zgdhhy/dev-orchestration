@@ -57,10 +57,10 @@
 | C 迁移评估 | Agent 乙 / 型号丙 / high | 迁移限制与风险 | 无 | 待派发 |
 | D 独立审查 | 待定 | 复核价格与结论 | 主控整合 | 等待依赖 |
 
-- **项目经理**　当前会话负责规划和集成，简单任务可直接完成并自检。组队时先展示一次分工，之后只在关键节点汇报。
-- **参谋**　重要决策或疑难问题可请领域专家独立分析、提出反例和替代方案，由主控裁决。
-- **执行者**　主控按专业、工具支持和实际表现自主选模及推理档位。独立任务并行，共享接口先约定契约，写入冲突时串行或隔离工作树。
-- **独立审计**　需要独立审查时，由未参与产出的全新只读会话核对原始需求、当前版本与验收证据。
+- **项目经理**　当前会话作为轻量主控，负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。派发前先展示简明方案与分工，之后只在关键节点汇报。
+- **参谋**　只读高阶专家。遇到跨多模块、根因不明、重大架构/安全/迁移变更或主控把握不足时，先由参谋做只读探索并产出拆解草案或反例评审，再由主控裁决。
+- **执行者**　面向目标、轻量契约与验收标准自治工作。主控按专业、工具支持和实际表现自主选模及推理档位；单路或只读用当前工作区，多路并行写代码默认隔离工作树（`new-child`），局部返修优先用 `send` 唤醒原会话保留上下文。
+- **独立审计**　需要独立审查时，由未参与产出的全新只读会话核对原始需求、锁定版本与验收证据。
 
 ### 如何决定审查力度
 
@@ -76,7 +76,7 @@
 
 客观环境限制导致某项无法执行时，可用 `na` 记录具体原因。主控随交付说明 `limitations` 中的未测范围与风险。用户明确要求执行的测试和安全关键项仍需实证。
 
-常规审查后的局部小修，主控可核对新旧版本差异、复跑受影响的检查与回归测试，附证据交付。高风险返修、P0、核心逻辑变化或影响范围不清时，须重新独立审查。自动返修最多两轮，环境受阻不计入。详见[审查与返修流程](skills/dev-orchestration/workflow.md#review-by-delivery-risk)。
+常规审查后的局部小修，主控可核对新旧版本差异、复跑受影响的检查与回归测试，附证据交付。高风险返修、P0、核心逻辑变化或影响范围不清时，须重新独立审查。自动返修最多两轮，环境受阻不计入。详见[审查与返修流程](skills/dev-orchestration/workflow.md#4-risk-based-review--deterministic-revision-taskspy)。
 
 Orca 自身的会话、任务历史及用户交付物由相应客户端或项目管理。
 
@@ -114,13 +114,14 @@ python3 -B skills/dev-orchestration/scripts/test_sessions.py
 
 | 文件 | 说明 |
 |---|---|
+| [GLOSSARY.md](GLOSSARY.md) | 轻主控编排领域术语表（角色边界、交付风险、软护栏） |
 | [trigger.md](trigger.md) | 客户端全局显式触发与防递归规则 |
 | [INSTALL.md](INSTALL.md) | 安装、客户端链接、更新、恢复与白名单说明 |
-| [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 四角色职责、动态分工、选模策略与对话式白名单流程 |
-| [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | Orca 编排运行手册、检查点恢复与独立审查门禁 |
-| [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 目录发现、本机授权管理与派发参数校验 |
-| [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 任务契约生成、写入冲突检查、即时审查校验 |
+| [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 轻主控四角色分工、参谋探索触发、自治执行、选模策略与风险分级审查 |
+| [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | Orca 原生派发、Worktree 隔离合入、`send` 续派与确定性审计门禁手册 |
+| [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |
+| [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 确定性 `revision` 版本摘要计算与独立审查门禁校验 |
 | [skills/dev-orchestration/scripts/sessions.py](skills/dev-orchestration/scripts/sessions.py) | 跨平台编排子会话只读扫描与安全归档/清理 |
 | [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) | 离线自动化测试 |
 
-本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`。每批调用在内存中复用目录，任务说明通过标准输入传递。中断后通过 Orca 的任务状态和对话上下文恢复。无法确认当前版本的验证结果时，按风险分档重新核验。
+本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`，运行态以 Orca 的实时任务与会话状态为准。中断后通过 Orca 实时状态恢复，无法确认当前版本的验证结果时按风险分档重新核验。

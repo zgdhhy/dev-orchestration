@@ -1,7 +1,10 @@
-"""Validate task batches and independent reviews entirely in memory."""
+"""Compute deterministic revision digests and validate independent audit reports in memory."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -14,50 +17,134 @@ def nonempty(x):
     return isinstance(x, str) and bool(x.strip())
 
 
-def task_ids(values):
-    require(isinstance(values, list) and all(
-        isinstance(value, str) and value.isascii() and value.isidentifier()
-        for value in values
-    ), "Dependencies and completed records must be arrays of valid task IDs")
-    return set(values)
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def packets(data):
-    completed = task_ids(data.get("completed", []))
-    owners = []
-    output = {}
-    require(data.get("tasks"), "Missing tasks")
-    for task in data["tasks"]:
-        for k in ("id", "role", "goal", "context", "accept"):
-            require(nonempty(task.get(k)), k)
-        name = task["id"]
-        require(name not in output and name.isascii() and name.isidentifier(), "Duplicate or invalid task ID")
-        require(name not in completed, f"{name} is listed in both current batch and completed; use a new ID for rework")
-        missing = task_ids(task.get("depends_on", [])) - completed
-        require(not missing, f"{name} has incomplete prerequisites: {sorted(missing)}")
-        require(isinstance(task.get("write"), list), "write scope must be an array")
-        for item in task["write"]:
-            path = Path(item)
-            require(not path.is_absolute() and path.parts and ".." not in path.parts
-                    and not set("*?[]").intersection(item), "Use explicit project-relative paths")
-            for prior, owner in owners:
-                require(owner == name or not (path == prior or path in prior.parents or prior in path.parents),
-                        f"Write conflict between {name} and {owner}")
-            owners.append((path, name))
-        refs = task.get("interfaces", [])
-        contracts = {ref: data["contracts"][ref] for ref in refs}
-        for contract in contracts.values():
-            for field in ("version", "owner", "input", "output", "errors"):
-                require(nonempty(contract.get(field)), field)
-        payload = {k: task[k] for k in ("role", "goal", "context", "accept", "write")}
-        payload["contracts"] = contracts
-        output[name] = (
-            "Execute only this task. Modify only paths listed in write (empty array means read-only). "
-            "Report to the coordinator before changing contracts or expanding scope. "
-            "Report diffs, commands, results, unverified items, and any unexpected complexity or simpler downstream scope.\n"
-            + json.dumps(payload, ensure_ascii=False, indent=2)
-        )
-    return output
+def _parse_porcelain_z(raw):
+    tokens = raw.split(b"\0")
+    paths = set()
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if not entry:
+            continue
+        if len(entry) < 4:
+            continue
+        status = entry[:2].decode("utf-8", errors="replace")
+        rel = entry[3:].decode("utf-8", errors="surrogateescape")
+        paths.add(rel)
+        # Renames and copies emit the original path as the next NUL-delimited token.
+        if "R" in status or "C" in status:
+            if i < len(tokens) and tokens[i]:
+                paths.add(tokens[i].decode("utf-8", errors="surrogateescape"))
+                i += 1
+    return sorted(paths)
+
+
+def _hash_paths(base, targets):
+    collected = {}
+    skip_dirs = {".git", "__pycache__"}
+    for raw_target in targets:
+        target = Path(raw_target)
+        full = target if target.is_absolute() else (base / target)
+        require(full.exists() or full.is_symlink(), f"Path not found: {raw_target}")
+        if full.is_dir() and not full.is_symlink():
+            for root, dirs, files in os.walk(full):
+                dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+                root_path = Path(root)
+                for name in sorted(files):
+                    p = root_path / name
+                    rel = os.path.relpath(p, base).replace(os.sep, "/")
+                    collected[rel] = p
+        else:
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            collected[rel] = full
+    if not collected:
+        return {"kind": "files", "revision": "files.empty", "file_count": 0}
+    h = hashlib.sha256()
+    for rel in sorted(collected):
+        p = collected[rel]
+        if p.is_symlink():
+            h.update(f"L\0{rel}\0{os.readlink(p)}\0".encode("utf-8", errors="surrogateescape"))
+        elif p.is_file():
+            h.update(f"F\0{rel}\0{_sha256_file(p)}\0".encode("utf-8", errors="surrogateescape"))
+    return {
+        "kind": "files",
+        "revision": f"files.{h.hexdigest()[:12]}",
+        "file_count": len(collected),
+    }
+
+
+def compute_revision(cwd=None, paths=None):
+    base = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+    require(base.is_dir(), f"Directory not found: {base}")
+    if paths:
+        return _hash_paths(base, paths)
+
+    top = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=base,
+        capture_output=True,
+        text=True,
+    )
+    if top.returncode != 0 or not top.stdout.strip():
+        return _hash_paths(base, [str(base)])
+
+    repo_root = Path(top.stdout.strip()).resolve()
+    head_proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    head = head_proc.stdout.strip() if head_proc.returncode == 0 and head_proc.stdout.strip() else "unborn"
+
+    status_proc = subprocess.run(
+        ["git", "status", "--porcelain=v1", "-z", "-uall"],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    require(status_proc.returncode == 0, "Failed to inspect git status")
+    porcelain = status_proc.stdout
+    if not porcelain:
+        return {"kind": "git", "revision": head, "head": head, "dirty": False}
+
+    changed_paths = _parse_porcelain_z(porcelain)
+    cached_proc = subprocess.run(
+        ["git", "diff", "--cached", "--binary"],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    require(cached_proc.returncode == 0, "Failed to inspect staged git diff")
+
+    h = hashlib.sha256()
+    h.update(b"status\0")
+    h.update(porcelain)
+    h.update(b"\0cached\0")
+    h.update(cached_proc.stdout)
+    for rel in changed_paths:
+        p = repo_root / rel
+        if p.is_symlink():
+            h.update(f"\0L\0{rel}\0{os.readlink(p)}".encode("utf-8", errors="surrogateescape"))
+        elif p.is_file():
+            h.update(f"\0F\0{rel}\0{_sha256_file(p)}".encode("utf-8", errors="surrogateescape"))
+        else:
+            h.update(f"\0D\0{rel}".encode("utf-8", errors="surrogateescape"))
+
+    digest = h.hexdigest()[:12]
+    return {
+        "kind": "git",
+        "revision": f"{head}+dirty.{digest}",
+        "head": head,
+        "dirty": True,
+        "changed_count": len(changed_paths),
+    }
 
 
 def review(spec, report):
@@ -112,20 +199,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("review", help="Validate gate and report, returning the verdict and any limitations")
-    prepare = actions.add_parser("prepare", help="Validate a task batch and output per-task packets")
-    prepare.add_argument("--task", help="Validate the entire batch and print only the specified task packet")
+    rev = actions.add_parser("revision", help="Compute a deterministic revision ID for a git repo or file set")
+    rev.add_argument("--cwd", help="Working directory (default: current directory)")
+    rev.add_argument("--paths", nargs="+", help="Explicit file or directory paths to hash instead of git status")
+    rev.add_argument("--plain", action="store_true", help="Print only the revision string")
     args = parser.parse_args()
     try:
-        data = json.load(sys.stdin)
         if args.action == "review":
+            data = json.load(sys.stdin)
             output = review(data["gate"], data["report"])
         else:
-            output = packets(data)
-            if args.task is not None:
-                require(args.task in output, "Task ID not found")
-                print(output[args.task])
+            output = compute_revision(cwd=args.cwd, paths=args.paths)
+            if args.plain:
+                print(output["revision"])
                 return
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
