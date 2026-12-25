@@ -21,15 +21,23 @@ def run_gc(payload, *args):
 
 def sample_spec(msg_count=4, *, lang=None, group_id="demo-auth"):
     members = [
-        {"id": "owner", "role": "群主", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "worktree": "main"},
-        {"id": "advisor", "role": "advisor", "agent": "codex", "model": "gpt-6.3-astra", "effort": "high", "worktree": "current", "tag": "read-only"},
-        {"id": "w1", "role": "worker", "agent": "opencode", "model": "DeepSeek-V4-Pro", "effort": "medium", "worktree": "wt-auth"},
+        {"id": "boss", "role": "老板"},
+        {"id": "owner", "role": "主控", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "worktree": "main", "status": "协调中"},
+        {"id": "advisor", "role": "advisor", "agent": "codex", "model": "gpt-6.3-astra", "effort": "high", "worktree": "current", "tag": "read-only", "status": "已交付"},
+        {"id": "w1", "role": "worker", "agent": "opencode", "model": "DeepSeek-V4-Pro", "effort": "medium", "worktree": "wt-auth", "status": "工作中"},
         {"id": "audit", "role": "auditor", "agent": "antigravity", "model": "gemini-helium", "effort": "medium", "worktree": "current", "tag": "independent"},
     ]
     base_msgs = [
-        {"type": "system", "text": "群主 {owner} 拉入 {advisor}（参谋）与 {w1}（执行）加入项目群"},
-        {"from": "owner", "text": "请 @{w1} 在 `wt-auth` 完成回调验签。"},
-        {"from": "advisor", "text": "建议先锁定 state 校验契约，避开重放攻击。", "card": {"title": "共享契约", "items": ["`state` 单次有效", "超时 5 分钟"]}},
+        {"type": "system", "text": "主控 {owner} 拉入 {advisor}（参谋）与 {w1}（执行）加入项目群"},
+        {
+            "from": "owner",
+            "text": "请 @{w1} 在 `wt-auth` 完成回调验签。",
+            "rationale": {
+                "summary": "选模与分工依据",
+                "items": ["难度 medium：选用 `DeepSeek-V4-Pro` 兼顾后端推理与低额度消耗", "单路改代码，后续并入前由独立审计核验"],
+            },
+        },
+        {"from": "boss", "text": "同意方案，顺便确保兼容旧回调参数。"},
         {"from": "w1", "text": "已完成验签实现与单测，无 `<script>` 注入风险。", "evidence": ["✓ pytest tests/test_auth.py (12/12)"], "meta": "✓ 已交付"},
     ]
     msgs = list(base_msgs)
@@ -69,24 +77,38 @@ def test_html_render_and_incremental_avatar_reuse():
         assert ":root" not in html_text
         # Safety: raw <script> in message text must be escaped
         assert "&lt;script&gt;" in html_text
-        # Auto-generated short names <= 3 chars and unique
+        # Auto-generated short names <= 3 chars and unique (boss defaults to '老板')
         names_r1 = {a["id"]: a["name"] for a in res1["avatars"]}
         assert all(1 <= len(n) <= 3 for n in names_r1.values()), names_r1
-        assert len(set(names_r1.values())) == 4
+        assert names_r1["boss"] == "老板"
+        assert len(set(names_r1.values())) == 5
         w1_name = names_r1["w1"]
 
-        # Core features: owner aligned right, icon + name + combined model/effort pill + worktree badge, no '@'
-        assert 'class="msg owner"' in html_text
-        assert "@" not in html_text
+        # Core features: boss aligned right (no model/effort pill), coordinator aligned left, rationale fold, status strip, no '@'
+        assert 'class="msg boss"' in html_text
+        assert 'class="av-pill r-owner">主控</span>' in html_text
+        assert 'class="msg coordinator"' in html_text
+        # Top project-group header removed; compact IM topbar + pinned announcement title != goal; no disband button in inline mode
+        assert 'class="group-header"' not in html_text
+        assert 'class="chat-topbar"' in html_text
+        assert 'class="status-footer"' in html_text
+        assert 'class="st-pills"' in html_text
+        assert html_text.index('class="stream"') < html_text.index('class="status-footer"')
+        assert '<span class="pinned-txt">鉴权模块重构</span>' in html_text
+        assert "disband-btn" not in html_text
+        assert '<details class="rationale"' in html_text
+        assert "选模与分工依据" in html_text
+        body_html = html_text.split("<body", 1)[1]
+        assert "@" not in body_html
         assert f'<span class="member-ref">{w1_name}</span>' in html_text
         assert '<span class="model-combo"><span>DeepSeek-V4-Pro</span><span class="sep">/</span><span>medium</span></span>' in html_text
-        assert '<span class="model-combo"><span>gpt-6.3-astra</span><span class="sep">/</span><span class="eff-high">high</span></span>' in html_text
+        assert '<span class="model-combo"><span>gemini-4-neon</span><span class="sep">/</span><span class="eff-high">high</span></span>' in html_text
         assert '<span class="wt-tag">' in html_text and "<span>wt-auth</span>" in html_text
         assert 'fill="currentColor"' in html_text
         assert 'src="antigravity.svg"' in html_text
         assert (Path(tmp) / "antigravity.svg").is_file()
         assert (Path(tmp) / "codex.svg").is_file()
-        assert "<details" not in html_text
+        assert '<details class="history-fold"' not in html_text
 
         # Snapshot existing owner avatar bytes & nickname, add a new worker mid-project, verify old faces & names stay stable
         owner_av = next(a["file"] for a in res1["avatars"] if a["id"] == "owner")
@@ -117,13 +139,13 @@ def test_long_thread_folding_and_english_mode():
         assert res["folded_count"] > 0
         assert res["folded_count"] + res["visible_count"] == 11
         html_text = (Path(tmp) / "long.html").read_text(encoding="utf-8")
-        assert '<details class="history-fold">' in html_text
+        assert '<details class="history-fold"' in html_text
         assert f"展开早期 {res['folded_count']} 条群聊记录" in html_text
 
-        # --fold-after 0 disables folding
+        # --fold-after 0 disables history folding (rationale <details> still allowed)
         res_flat = json.loads(run_gc(long_spec, "--out", tmp, "--file", "flat.html", "--fold-after", "0"))
         assert res_flat["folded_count"] == 0
-        assert "<details" not in (Path(tmp) / "flat.html").read_text(encoding="utf-8")
+        assert '<details class="history-fold"' not in (Path(tmp) / "flat.html").read_text(encoding="utf-8")
 
         # English auto-detection
         en_spec = {
@@ -143,8 +165,8 @@ def test_long_thread_folding_and_english_mode():
         res_en = json.loads(run_gc(en_spec, "--out", tmp, "--file", "en.html"))
         en_html = (Path(tmp) / "en.html").read_text(encoding="utf-8")
         assert 'lang="en"' in en_html
-        assert "📌 Pinned" in en_html
-        assert "Risk: High" in en_html
+        assert '<span class="pinned-tag">Pinned</span>' in en_html
+        assert "Risk · High" in en_html
         assert f"Show {res_en['folded_count']} earlier group updates" in en_html
 
 
@@ -155,9 +177,63 @@ def test_markdown_fallback():
     assert "风险：中" in md
     assert "@" not in md
     assert "{w1}" not in md and "{owner}" not in md
+    assert "**选模与分工依据**:" in md
+    assert "**老板**：同意方案，顺便确保兼容旧回调参数。" in md
     assert "opencode · DeepSeek-V4-Pro/medium · wt-auth · ✓ 已交付" in md
     assert "✓ pytest tests/test_auth.py (12/12)" in md
     assert "**等待拍板**：确认合入 wt-auth" in md
+
+
+def test_delta_continuation_and_fixed_boss_avatar():
+    with tempfile.TemporaryDirectory() as tmp:
+        spec = sample_spec(msg_count=2, group_id="stream-alpha")
+        r1 = json.loads(run_gc(spec, "--out", tmp, "--view", "full", "--file", "r1.html"))
+        assert r1["view"] == "full"
+        assert r1["next_since"] == 2
+        assert r1["message_count"] == 2
+
+        # Boss intervenes in main chat -> coordinator logs boss + worker response in same state JSON, renders delta from since=2
+        spec["messages"].append({"from": "boss", "text": "顺便兼容旧版回调参数"})
+        spec["messages"].append({"from": "w1", "text": "收到，已完成兼容并跑通 14 条单测。", "evidence": "✓ pytest (14/14)"})
+        r2 = json.loads(run_gc(spec, "--out", tmp, "--view", "delta", "--since", str(r1["next_since"]), "--file", "r2.html"))
+        assert r2["view"] == "delta"
+        assert r2["message_count"] == 1  # boss echo omitted in delta by default
+        assert r2["total_messages"] == 4
+        assert r2["next_since"] == 4
+        assert all(a["reused"] for a in r2["avatars"])
+
+        delta_html = (Path(tmp) / "r2.html").read_text(encoding="utf-8")
+        assert "<script" not in delta_html
+        assert 'class="group-shell delta-shell"' in delta_html
+        assert 'class="chat-topbar"' not in delta_html
+        assert 'class="pinned"' not in delta_html
+        assert 'class="msg boss"' not in delta_html
+        assert "顺便兼容旧版回调参数" not in delta_html
+        assert "已完成兼容并跑通 14 条单测" in delta_html
+        assert 'class="status-footer"' in delta_html
+
+        # Delta Markdown also omits pinned header and boss echo
+        delta_md = run_gc(spec, "--markdown", "--view", "delta", "--since", "2")
+        assert "📌 置顶群公告" not in delta_md
+        assert "顺便兼容旧版回调参数" not in delta_md
+        assert "已完成兼容并跑通 14 条单测" in delta_md
+        assert "> **状态**：" in delta_md
+
+        # Closeout full archive renders complete history WITH right-aligned boss directive
+        r3 = json.loads(run_gc(spec, "--out", tmp, "--view", "full", "--file", "closeout.html"))
+        full_html = (Path(tmp) / "closeout.html").read_text(encoding="utf-8")
+        assert "<script" not in full_html
+        assert 'class="chat-topbar"' in full_html
+        assert 'class="pinned"' in full_html
+        assert 'class="msg boss"' in full_html
+        assert "顺便兼容旧版回调参数" in full_html
+
+        # Fixed boss avatar is byte-identical across distinct group IDs
+        spec_b = sample_spec(msg_count=2, group_id="stream-beta")
+        run_gc(spec_b, "--out", tmp, "--view", "full")
+        assert (Path(tmp) / "gc-stream-alpha-boss.svg").read_text(encoding="utf-8") == (
+            Path(tmp) / "gc-stream-beta-boss.svg"
+        ).read_text(encoding="utf-8")
 
 
 def test_strip_at_after_cjk_preserves_emails():
@@ -183,5 +259,6 @@ if __name__ == "__main__":
     test_html_render_and_incremental_avatar_reuse()
     test_long_thread_folding_and_english_mode()
     test_markdown_fallback()
+    test_delta_continuation_and_fixed_boss_avatar()
     test_strip_at_after_cjk_preserves_emails()
     print("group chat renderer OK")

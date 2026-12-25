@@ -25,6 +25,25 @@ NICE_FACE_COLORS = ("#F9C9B6", "#F5D0C5", "#EBC3A6")
 NICE_HAIR_MAN = ("normal", "thick", "mohawk")
 NICE_HAIR_WOMAN = ("normal", "womanLong", "womanShort")
 
+# Curated fixed avatar for the human Boss role (charcoal hair, square glasses, navy polo).
+BOSS_AVATAR_SPEC = {
+    "engine": "nice",
+    "parts": {
+        "sex": "man", "ear": "small", "eyebrow": "up", "eyes": "oval",
+        "glasses": "square", "nose": "short", "mouth": "smile",
+        "hair": "thick", "hat": "none", "shirt": "polo",
+    },
+    "colors": {"face": "#F9C9B6", "hair": "#18181B", "hat": "#18181B", "shirt": "#334155"},
+    "bg": "#FFF1E6",
+    "flip": False,
+}
+
+
+def render_boss_avatar(data=None, *, title="老板"):
+    """Render the curated fixed handsome Boss SVG avatar."""
+    loaded = data if data is not None else load_parts()
+    return render_nice(loaded["engines"]["nice"], BOSS_AVATAR_SPEC, title=title)
+
 LORELEI_PROBABILITIES = {
     "glasses": 0.18, "earrings": 0.12, "hairAccessories": 0.08, "freckles": 0.06, "beard": 0.06,
 }

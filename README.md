@@ -57,7 +57,7 @@
 
 四个角色（术语定义见 [GLOSSARY.md](GLOSSARY.md)，操作规则见 [SKILL.md](skills/dev-orchestration/SKILL.md)）：
 
-- **项目经理**　当前会话作为轻量主控（群主），负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。面向用户采用**项目群**交互范式，规范见 [group-chat.md](skills/dev-orchestration/group-chat.md)。
+- **项目经理**　当前会话作为轻量主控，负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。面向用户采用**项目群**交互范式，规范见 [group-chat.md](skills/dev-orchestration/group-chat.md)。
 - **参谋**　只读高阶专家，承担复杂任务的前置探索、拆解草案与重大取舍的反例评审，由主控裁决。
 - **执行者**　围绕目标、轻量契约与验收标准自治工作；主控按专业、工具支持和实际表现选模及推理档位，单路/只读用当前工作区，多路并行写代码默认隔离工作树，局部返修优先 `send` 唤醒原会话。
 - **独立审计**　未参与产出的全新只读会话，核对原始需求、锁定版本与验收证据。
@@ -112,14 +112,15 @@ python3 -B skills/dev-orchestration/scripts/test_group_chat.py
 
 | 文件 | 说明 |
 |---|---|
-| [GLOSSARY.md](GLOSSARY.md) | 领域术语表（角色边界、交付风险、软护栏） |
+| [GLOSSARY.md](GLOSSARY.md) | 领域术语表（角色边界、交付风险、项目群、编排过程与解散群聊） |
+| [docs/adr/](docs/adr/) | 架构决策记录（ADR-0002：主对话单页增量群聊流与结项全貌归档） |
 | [trigger.md](trigger.md) | 客户端全局显式触发与防递归规则 |
 | [INSTALL.md](INSTALL.md) | 安装、客户端链接、更新、恢复与白名单语义 |
 | [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 主控契约：四角色软护栏、选模策略与风险分级审查 |
 | [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | 操作手册：派发、Worktree 隔离合入、`send` 返修与确定性审计门禁 |
-| [skills/dev-orchestration/group-chat.md](skills/dev-orchestration/group-chat.md) | 项目群渲染规范（确定性入口、四角色发送者角标、双引擎头像与 Markdown 降级） |
+| [skills/dev-orchestration/group-chat.md](skills/dev-orchestration/group-chat.md) | 项目群交互规范（主对话增量群聊流、选模依据折叠、底部成员状态与结项归档） |
 | [skills/dev-orchestration/assets/](skills/dev-orchestration/assets/) | 离线开源资产：Lorelei (CC0) + React Nice Avatar (MIT) 双引擎部件包（58 KB）与官方 Agent Logo |
-| [skills/dev-orchestration/scripts/group_chat.py](skills/dev-orchestration/scripts/group_chat.py) | 项目群确定性 HTML / Markdown 渲染器（`<details>` 折叠与头像自动复用） |
+| [skills/dev-orchestration/scripts/group_chat.py](skills/dev-orchestration/scripts/group_chat.py) | 项目群零脚本内联 HTML / Markdown 渲染器（`full` 开场与归档、`delta` 续聊增量帧） |
 | [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（`mix` / `lorelei` / `nice` 与 `--skip-existing`） |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |
 | [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 确定性 `revision` 版本摘要计算与独立审查门禁校验 |

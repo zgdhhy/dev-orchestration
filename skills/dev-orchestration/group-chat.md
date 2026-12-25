@@ -1,63 +1,71 @@
 # Project Group Chat UI Guide (Coordinator)
 
-Present orchestration to the user as a **Project Group Chat**: the Coordinator is **Group Owner (群主)**, inviting authorized models with script-generated short nicknames (`<=3` chars), pinning goals and acceptance criteria, dispatching by direct nickname (no `@` symbol), and surfacing real member outcomes as concise bubbles.
+Present orchestration **process and outcomes** directly inside Orca's **main conversation** as an **incremental Project Group Chat** (zero split panes, zero `<script>`): post one opening frame, lightweight continuation frames (`--view delta`) at key milestones, and one complete archive card (`--view full`) at closeout or when the user asks to view the full thread. Architecture rationale: [ADR-0002](../../docs/adr/0002-main-chat-incremental-group-stream.md).
 
 ## Ownership, Storage & Honesty Rules
 
 - **Coordinator only**: Only the user-facing coordinator renders group-chat visuals; advisors, workers, and auditors report compact structured text back to the coordinator.
-- **Ephemeral scratch only**: Save generated HTML strictly in `ORCA_CHAT_SCRATCH_DIR` (check `orca-chat-visuals` before the first visual in an Orca session); never write temporary visual HTML into the user's project workspace.
-- **Zero-duplication prose & truth-only bubbles**: Accompanying chat prose stays **2–4 lines** (headline status + explicit decision needed) without repeating the group stream. Every member bubble summarizes **real deliverables, verification evidence, or blockers** in 1–2 crisp sentences — never invent filler banter.
-- **Trigger & timeline continuity**: Render at key milestones (group creation/dry-run, member deliveries/decisions, audit/delivery closeout); skip trivial one-line acknowledgments. **Preserve the complete group timeline** in a flat, single-glance stream (**no tabs**; threads exceeding 8 messages fold earlier updates into a native HTML `<details>` toggle, keeping the latest round open). Pair user decisions with interactive question cards (`ask_question`) when available.
+- **Ephemeral scratch only**: Save generated HTML and avatars strictly in `ORCA_CHAT_SCRATCH_DIR`; never write temporary visual files into the user's project workspace (export only if explicitly asked). Use a **fresh HTML filename** per visual (`group_chat.py` auto-generates one when `--file` is omitted) while reusing the same `group_id` avatars so member faces and nicknames stay stable across all turns.
+- **Process transparency without noise**: Surface **orchestration trace** at key milestones (3–5 turns for a typical task: kickoff & model rationale → milestone summary/blockers → independent audit → closeout) — including collapsible `rationale` `<details>` and a bottom lightweight member `status` strip — rather than streaming raw worker tool logs. Keep accompanying chat prose to **1–2 lines** without duplicating card contents.
+- **Role alignment & mid-flight intervention**:
+  - **Boss (`boss` / `老板`)**: During incremental turns (`--view delta`), the user types directly in Orca's native main chat, so `delta` cards omit repeating the boss's message and show the coordinator/collaborators responding immediately. Record key boss approvals and mid-flight directives in the accumulated state JSON so the closeout `--view full` archive renders them **right-aligned** with the curated fixed boss avatar (`avatar.render_boss_avatar`) and deep-amber `老板` pill.
+  - **Coordinator (`主控`) and collaborators (`参谋` / `执行` / `审计`) align LEFT** (the Coordinator uses the blue `主控` pill). Never invent separate backend/frontend avatar pills.
+  - **Mid-flight intervention**: For scoped adjustments or added constraints while workers run, inject directly into the running worker via Orca `send` and emit a concise `delta` response card. For model swaps, major pivots, or destructive changes, confirm via `ask_question` first.
 
-## Deterministic Renderer (`scripts/group_chat.py`, Preferred)
+## Incremental Stream (`--view delta`) & Full Archive (`--view full`) Workflow
 
-Do **not** hand-write HTML/CSS on every update. Pipe a compact JSON payload into `group_chat.py` for consistent Orca-adaptive HTML (zero `<script>`, zero CSS drift, automatic avatar reuse/generation, official Agent logos, OpenCode light/dark SVG adaptation, native `<details>` history folding):
+Do **not** hand-write HTML/CSS. Maintain one accumulated state JSON (`$ORCA_CHAT_SCRATCH_DIR/gc-<group_id>-state.json`) and invoke `group_chat.py` at each milestone:
 
-```bash
-python3 "$SKILL_DIR/scripts/group_chat.py" \
-  --out "$ORCA_CHAT_SCRATCH_DIR" \
-  --file "group-milestone.html" <<'JSON'
+1. **Floor 1 — Opening frame (`--view full`)**:
+   ```bash
+   python3 "$SKILL_DIR/scripts/group_chat.py" --view full --input "$ORCA_CHAT_SCRATCH_DIR/gc-state.json" --out "$ORCA_CHAT_SCRATCH_DIR"
+   ```
+   Renders the clean IM top bar (`title (N)`), collapsible `群公告`, kickoff/selection rationale bubbles, and bottom member status strip. Record the returned `next_since` and paste `visual_tag` (`::orca-visual{...}`) on its own line.
+2. **Floor 2+ — Continuation frames (`--view delta --since N`)**:
+   Append new events (including key `boss` interventions so they stay in the archive) and update member `status` in `gc-state.json`, then run:
+   ```bash
+   python3 "$SKILL_DIR/scripts/group_chat.py" --view delta --since <next_since> --input "$ORCA_CHAT_SCRATCH_DIR/gc-state.json" --out "$ORCA_CHAT_SCRATCH_DIR"
+   ```
+   Omits the repeated top bar, pinned announcement, and boss echo — rendering only this milestone's 1–3 new bubbles + bottom member status strip (plus pending bar if needed).
+3. **Closeout or "看全貌" — Full archive card (`--view full`)**:
+   Run `--view full` (without `--since`) on the same `gc-state.json` to emit one complete archive card with early messages auto-folded (`--fold-after 8`) and all key right-aligned `老板` decisions preserved.
+4. **Disband / Closeout cleanup (`解散群聊`)**:
+   - **Never delete** historical scratch HTML or avatar SVGs referenced by earlier inline cards in the chat (doing so would break chat history).
+   - Confirm with the user before cleaning linked temporary child worktrees (`orca worktree rm`) or historical worker sessions (`sessions.py clean --execute`).
+
+### Compact Input JSON Example
+
+```json
 {
   "group_id": "auth-refactor",
-  "title": "项目群 · 鉴权模块改造",
-  "status": "live",
+  "title": "鉴权模块改造",
+  "announcement_title": "OAuth2 回调验签与旧参数兼容",
   "goal": "完成 OAuth2 回调校验与单测",
   "acceptance": "全量单测通过且独立审计通过",
   "risk": "standard",
   "members": [
-    {"id": "owner", "role": "coordinator", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "worktree": "main"},
-    {"id": "advisor", "role": "advisor", "agent": "codex", "model": "gpt-6.3-astra", "effort": "high", "worktree": "current", "tag": "read-only"},
-    {"id": "w1", "role": "worker", "agent": "opencode", "model": "DeepSeek-V4-Pro", "effort": "medium", "worktree": "wt-auth"},
-    {"id": "audit", "role": "auditor", "agent": "antigravity", "model": "gemini-helium", "effort": "medium", "worktree": "current", "tag": "independent"}
+    {"id": "boss", "role": "boss"},
+    {"id": "owner", "role": "coordinator", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "worktree": "main", "status": "协调中"},
+    {"id": "w1", "role": "worker", "agent": "opencode", "model": "DeepSeek-V4-Pro", "effort": "medium", "worktree": "wt-auth", "status": "工作中"}
   ],
   "messages": [
-    {"type": "system", "text": "群主 {owner} 拉入 {advisor}（参谋）与 {w1}（执行）加入项目群"},
-    {"from": "owner", "text": "请 {w1} 在 `wt-auth` 完成回调验签与边界测试。"},
+    {"type": "system", "text": "主控 {owner} 拉入 {w1}（执行）加入项目群"},
+    {
+      "from": "owner",
+      "text": "请 {w1} 在 `wt-auth` 完成回调验签与边界测试。",
+      "rationale": {"summary": "选模依据", "items": ["难度 medium：选用 DeepSeek-V4-Pro 兼顾推理质量与充裕额度"]}
+    },
+    {"from": "boss", "text": "同意，记得兼容旧版回调字段。"},
     {"from": "w1", "text": "已完成验签实现与 12 条单测。", "evidence": "✓ pytest tests/test_oauth.py (12/12)", "meta": "✓ 已交付"}
   ],
   "pending": {"label": "等待拍板", "text": "确认合入 wt-auth 并启动独立审计"}
 }
-JSON
 ```
 
-The command prints JSON including `visual_tag` (e.g., `::orca-visual{file="group-milestone.html" title="..."}`) ready to paste on its own line in your reply.
+- **Sender header (`Icon · Nickname · Model/Effort · Worktree`)**: Omit `name` so `group_chat.py` generates unique `<=3`-char nicknames persisted in each avatar's SVG `<title>` (`boss` defaults to `老板`/`Boss`). Reference members by `{member_id}` or nickname — **never with `@`** (accidental leading `@` is stripped automatically while preserving emails).
+- **Optional fields**: `announcement_title` (or `summary`, distinct from `goal` shown inside expanded `群公告`; defaults to clean `title`), member `status` (renders the bottom lightweight member status strip), message `rationale` (collapsible decision/model rationale `<details>`), `meta` (`✓ 已交付` / `⚠ 卡点`), `evidence` (string or list), `card` (`{"title": "...", "items": [...]}`).
+- **Dual-engine avatars (`scripts/avatar.py`)**: Automatically invoked with `--skip-existing --copy-logos` (Lorelei CC0 + React Nice Avatar MIT, 58 KB archive). New `group_id` gets fresh faces; same `group_id` keeps faces and nicknames stable across turns.
 
-- **Sender header (`Icon · Nickname · Model/Effort · Worktree`)**: Omit `name` so `group_chat.py` generates unique, natural `<=3`-char nicknames (persisted in each member's SVG `<title>`, stable across rounds of the same group). Include `agent`, `model`, `effort` (one unified pill `model / effort`), `worktree` (branch icon, e.g., `main` / `current` / `wt-auth`), plus optional `tag`. Address collaborators by `{member_id}` placeholder or nickname (clean colored semibold text, **never with `@`** — accidental leading `@` is stripped automatically).
-- **Key flags**: `--style mix|lorelei|nice` (default `mix`), `--bg pastel|white|transparent|#RRGGBB`, `--fold-after N` (default `8`; `0` disables folding), `--markdown` (compact group-chat Markdown to stdout instead of HTML).
-- **Optional message fields**: `meta` (short status badge like `✓ 已交付` / `⚠ 卡点`), `evidence` (string or list of monospace verification lines), `card` (`{"title": "...", "items": [...]}` for shared contracts or checklists).
-- **Role alignment**: Stick strictly to the four roles (`coordinator` / `advisor` / `worker` / `auditor`) — never invent separate backend/frontend avatar pills.
+## Graceful Fallback (Plain Text / Non-Visual Hosts)
 
-## Fresh Dual-Engine Avatars (`scripts/avatar.py`)
-
-`group_chat.py` automatically invokes `avatar.py --skip-existing --copy-logos` using `gc-<group_id>-<member_id>.svg`:
-- **New group** (new `group_id`): brand-new offline SVG avatars mixing **Lorelei** (CC0 1.0, full expression set) and **React Nice Avatar** (MIT) from `assets/avatar-parts.json.gz` (58 KB) on shared soft pastel backdrops, with zero duplicate hairstyles/hats/backgrounds.
-- **Same group** (later milestones): existing member faces stay stable; newly added collaborators get fresh avatars avoiding existing backdrop colors.
-- Standalone usage if needed:
-
-```bash
-python3 "$SKILL_DIR/scripts/avatar.py" --out "$ORCA_CHAT_SCRATCH_DIR" --names owner advisor worker-1 auditor --copy-logos --skip-existing
-```
-
-## Silent Markdown Fallback & Plain-Text Escape Hatch
-
-When `ORCA_CHAT_SCRATCH_DIR` is unset (non-visual terminal/client) or the user requests plain/copyable text ("纯文字" / "plain text"), pass `--markdown` to `group_chat.py` (or emit the same concise group-chat Markdown directly: `> 📌 置顶群公告`, italic `*— system event —*`, owner/member bullet bubbles with real evidence). If interactive question cards are unavailable, list concise numbered options with the recommended choice first.
+When `ORCA_CHAT_SCRATCH_DIR` is unset or the user asks for plain text ("纯文字" / "plain text"), pass `--markdown` (with `--view full` or `--view delta --since N`) to `group_chat.py` for compact group-chat Markdown. If `ask_question` is unavailable, list concise numbered options with the recommended choice first.
