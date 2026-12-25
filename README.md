@@ -57,7 +57,7 @@
 | C 迁移评估 | Agent 乙 / 型号丙 / high | 迁移限制与风险 | 无 | 待派发 |
 | D 独立审查 | 待定 | 复核价格与结论 | 主控整合 | 等待依赖 |
 
-- **项目经理**　当前会话作为轻量主控，负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。派发前先展示简明方案与分工，之后只在关键节点汇报。
+- **项目经理**　当前会话作为轻量主控（群主），负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。面向用户采用**项目群**交互范式（Orca 下优先输出自适应深浅主题的内联群聊视图：置顶群公告、每次建群离线随机生成的 Lorelei + Nice Avatar 双引擎精致头像 + 底部微字角色角标、名字前官方 Agent Logo、主控右侧保留完整群聊流水，搭配点选式决策卡；无视觉环境自动降级为同风格精简群聊 Markdown）。
 - **参谋**　只读高阶专家。遇到跨多模块、根因不明、重大架构/安全/迁移变更或主控把握不足时，先由参谋做只读探索并产出拆解草案或反例评审，再由主控裁决。
 - **执行者**　面向目标、轻量契约与验收标准自治工作。主控按专业、工具支持和实际表现自主选模及推理档位；单路或只读用当前工作区，多路并行写代码默认隔离工作树（`new-child`），局部返修优先用 `send` 唤醒原会话保留上下文。
 - **独立审计**　需要独立审查时，由未参与产出的全新只读会话核对原始需求、锁定版本与验收证据。
@@ -92,9 +92,11 @@ Orca 自身的会话、任务历史及用户交付物由相应客户端或项目
 python3 -B skills/dev-orchestration/scripts/test_tasks.py
 python3 -B skills/dev-orchestration/scripts/test_plan.py
 python3 -B skills/dev-orchestration/scripts/test_sessions.py
+python3 -B skills/dev-orchestration/scripts/test_avatar.py
+python3 -B skills/dev-orchestration/scripts/test_group_chat.py
 ```
 
-预期输出为 `isolated workflow OK`、`orca plan OK` 和 `session cleanup OK`。
+预期输出为 `isolated workflow OK`、`orca plan OK`、`session cleanup OK`、`dual-engine avatar generator OK` 和 `group chat renderer OK`。
 
 ---
 
@@ -119,9 +121,13 @@ python3 -B skills/dev-orchestration/scripts/test_sessions.py
 | [INSTALL.md](INSTALL.md) | 安装、客户端链接、更新、恢复与白名单说明 |
 | [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 轻主控四角色分工、参谋探索触发、自治执行、选模策略与风险分级审查 |
 | [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | Orca 原生派发、Worktree 隔离合入、`send` 续派与确定性审计门禁手册 |
+| [skills/dev-orchestration/group-chat.md](skills/dev-orchestration/group-chat.md) | 项目群交互范式规范（确定性渲染入口、四角色微字角标、双引擎头像与 Markdown 降级） |
+| [skills/dev-orchestration/assets/](skills/dev-orchestration/assets/) | 离线开源资产：Lorelei (CC0) + React Nice Avatar (MIT) 双引擎部件包（58 KB）与官方 Agent Logo |
+| [skills/dev-orchestration/scripts/group_chat.py](skills/dev-orchestration/scripts/group_chat.py) | 项目群确定性 HTML / Markdown 渲染器（含长对话原生 `<details>` 折叠与头像自动复用） |
+| [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（支持 `mix` / `lorelei` / `nice` 与 `--skip-existing`） |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |
 | [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 确定性 `revision` 版本摘要计算与独立审查门禁校验 |
 | [skills/dev-orchestration/scripts/sessions.py](skills/dev-orchestration/scripts/sessions.py) | 跨平台编排子会话只读扫描与安全归档/清理 |
-| [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) | 离线自动化测试 |
+| [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) · [test_avatar.py](skills/dev-orchestration/scripts/test_avatar.py) · [test_group_chat.py](skills/dev-orchestration/scripts/test_group_chat.py) | 离线自动化测试 |
 
 本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`，运行态以 Orca 的实时任务与会话状态为准。中断后通过 Orca 实时状态恢复，无法确认当前版本的验证结果时按风险分档重新核验。

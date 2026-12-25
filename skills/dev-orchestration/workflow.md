@@ -1,6 +1,6 @@
 ## Operations Runbook (Orca)
 
-Keep the working directory fixed and treat Orca's live state (`run-current`, `worker-list`, `worker-show`, `inbox`) as the source of truth. Aside from `~/.config/dev-orchestration/whitelist.json`, this skill stores no persistent state files.
+Keep the working directory fixed and treat Orca's live state (`run-current`, `worker-list`, `worker-show`, `inbox`) as the source of truth. Aside from `~/.config/dev-orchestration/whitelist.json`, this skill stores no persistent state files (any Project Group Chat HTML visuals live strictly in `ORCA_CHAT_SCRATCH_DIR` per [group-chat.md](group-chat.md)).
 
 ### 1. Plan & Dispatch (`plan.py` + Orca Native)
 
