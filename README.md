@@ -1,6 +1,6 @@
 # dev-orchestration
 
-在 Orca 对话中输入 `$dev-orchestration` 或明确要求多智能体编排，当前会话就会负责拆分任务、从已授权的模型中选派执行者，并按交付风险安排验证。普通请求不会自动触发编排。
+在 Orca 对话中输入 `$dev-orchestration` 或明确要求多智能体编排，当前会话即负责拆分任务、从已授权模型中选派执行者，并按交付风险安排验证。普通请求不会自动触发编排。
 
 ## 快速安装
 
@@ -20,7 +20,7 @@
 
 ### 方式二：手动安装
 
-按 [INSTALL.md](INSTALL.md) 将仓库内的 `skills/dev-orchestration` 软链接到所选客户端的技能目录，并合并 [trigger.md](trigger.md)。更新时执行 `git pull --ff-only` 即可。配套脚本需要 Python 3.10+。
+按 [INSTALL.md](INSTALL.md) 将 `skills/dev-orchestration` 软链接到所选客户端的技能目录，并合并 [trigger.md](trigger.md)；更新执行 `git pull --ff-only`。配套脚本需要 Python 3.10+。
 
 ### 首次授权与预演
 
@@ -43,11 +43,9 @@
 
 ## 工作机制
 
-以团队选择笔记软件为例，主控先确认预算和验收标准，再并行安排调研。下图展示用户要求独立核查价格与迁移结论的情形。
+以团队选择笔记软件为例：主控先确认预算和验收标准，再并行安排调研；下图展示用户要求独立核查价格与迁移结论的情形。派发前列出分工、依赖和交付物，重大方向取舍或不可逆操作先征得用户确认。
 
 ![笔记软件选型示例。主控按需咨询参谋，并行安排价格、功能和迁移调研，汇总后独立审查。错误退回修正，缺证补齐复审，通过后由用户验收。](docs/orchestration.svg)
-
-派发前，主控会列出分工、依赖和交付物。重大方向取舍或不可逆操作先征得用户确认。
 
 | 编号与角色 | Agent / 模型 / 强度 | 交付物 | 依赖 | 状态 |
 |---|---|---|---|---|
@@ -57,26 +55,24 @@
 | C 迁移评估 | Agent 乙 / 型号丙 / high | 迁移限制与风险 | 无 | 待派发 |
 | D 独立审查 | 待定 | 复核价格与结论 | 主控整合 | 等待依赖 |
 
-- **项目经理**　当前会话作为轻量主控（群主），负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。面向用户采用**项目群**交互范式（Orca 下优先输出自适应深浅主题的内联群聊视图：置顶群公告、每次建群离线随机生成的 Lorelei + Nice Avatar 双引擎精致头像 + 底部微字角色角标、名字前官方 Agent Logo、主控右侧保留完整群聊流水，搭配点选式决策卡；无视觉环境自动降级为同风格精简群聊 Markdown）。
-- **参谋**　只读高阶专家。遇到跨多模块、根因不明、重大架构/安全/迁移变更或主控把握不足时，先由参谋做只读探索并产出拆解草案或反例评审，再由主控裁决。
-- **执行者**　面向目标、轻量契约与验收标准自治工作。主控按专业、工具支持和实际表现自主选模及推理档位；单路或只读用当前工作区，多路并行写代码默认隔离工作树（`new-child`），局部返修优先用 `send` 唤醒原会话保留上下文。
-- **独立审计**　需要独立审查时，由未参与产出的全新只读会话核对原始需求、锁定版本与验收证据。
+四个角色（术语定义见 [GLOSSARY.md](GLOSSARY.md)，操作规则见 [SKILL.md](skills/dev-orchestration/SKILL.md)）：
+
+- **项目经理**　当前会话作为轻量主控（群主），负责需求对齐、委托路由、结果集成与交付；简单任务可直接完成并自检。面向用户采用**项目群**交互范式，规范见 [group-chat.md](skills/dev-orchestration/group-chat.md)。
+- **参谋**　只读高阶专家，承担复杂任务的前置探索、拆解草案与重大取舍的反例评审，由主控裁决。
+- **执行者**　围绕目标、轻量契约与验收标准自治工作；主控按专业、工具支持和实际表现选模及推理档位，单路/只读用当前工作区，多路并行写代码默认隔离工作树，局部返修优先 `send` 唤醒原会话。
+- **独立审计**　未参与产出的全新只读会话，核对原始需求、锁定版本与验收证据。
 
 ### 如何决定审查力度
 
-主控按出错后果选择审查方式，组队人数不影响分档。用户明确要求的独立审查和必测项始终保留。
+主控按出错后果选择审查方式，组队人数不影响分档；用户明确要求的独立审查和必测项始终保留。
 
 | 风险 | 常见任务 | 验证方式 |
 |---|---|---|
-| 低 | 常规只读调研、项目检视、文档和局部机械修改 | 主控逐项核验证据并说明结果，无需另开会话复审报告 |
+| 低 | 只读调研、项目检视、文档和局部机械修改 | 主控逐项核验证据并自检报告 |
 | 中 | 常规功能、脚本开发、模块集成 | 一名独立审查员核对验收标准、关键改动和测试结果 |
-| 高 | 破坏性操作、权限、安全、数据迁移、核心架构 | 高能力模型全面独立审查，在安全环境复现关键路径和失败场景 |
+| 高 | 破坏性操作、权限、安全、数据迁移、核心架构 | 高能力模型全面独立审查，安全环境复现关键路径和失败场景 |
 
-必测项失败、有证据的严重安全或数据风险（P0）、可复现的范围内功能错误或明确违反验收标准（P1）会阻断交付。额外检查本身、措辞偏好和无关旧问题不阻断。额外检查发现的 P0/P1 仍须单独报告。
-
-客观环境限制导致某项无法执行时，可用 `na` 记录具体原因。主控随交付说明 `limitations` 中的未测范围与风险。用户明确要求执行的测试和安全关键项仍需实证。
-
-常规审查后的局部小修，主控可核对新旧版本差异、复跑受影响的检查与回归测试，附证据交付。高风险返修、P0、核心逻辑变化或影响范围不清时，须重新独立审查。自动返修最多两轮，环境受阻不计入。详见[审查与返修流程](skills/dev-orchestration/workflow.md#4-risk-based-review--deterministic-revision-taskspy)。
+必测项失败、有证据的 P0 安全/数据风险、可复现的范围内功能错误或明确违反验收标准（P1）会阻断交付；环境受限项可记 `na` 并随交付说明未测范围与风险。常规审查后的局部小修可由主控附证据闭环，高风险返修须重新独立审查，自动返修最多两轮。门禁、状态与返修细则见[审查与返修流程](skills/dev-orchestration/workflow.md#4-risk-based-review--deterministic-revision-taskspy)。
 
 Orca 自身的会话、任务历史及用户交付物由相应客户端或项目管理。
 
@@ -116,18 +112,18 @@ python3 -B skills/dev-orchestration/scripts/test_group_chat.py
 
 | 文件 | 说明 |
 |---|---|
-| [GLOSSARY.md](GLOSSARY.md) | 轻主控编排领域术语表（角色边界、交付风险、软护栏） |
+| [GLOSSARY.md](GLOSSARY.md) | 领域术语表（角色边界、交付风险、软护栏） |
 | [trigger.md](trigger.md) | 客户端全局显式触发与防递归规则 |
-| [INSTALL.md](INSTALL.md) | 安装、客户端链接、更新、恢复与白名单说明 |
-| [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 轻主控四角色分工、参谋探索触发、自治执行、选模策略与风险分级审查 |
-| [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | Orca 原生派发、Worktree 隔离合入、`send` 续派与确定性审计门禁手册 |
-| [skills/dev-orchestration/group-chat.md](skills/dev-orchestration/group-chat.md) | 项目群交互范式规范（确定性渲染入口、四角色微字角标、双引擎头像与 Markdown 降级） |
+| [INSTALL.md](INSTALL.md) | 安装、客户端链接、更新、恢复与白名单语义 |
+| [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 主控契约：四角色软护栏、选模策略与风险分级审查 |
+| [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | 操作手册：派发、Worktree 隔离合入、`send` 返修与确定性审计门禁 |
+| [skills/dev-orchestration/group-chat.md](skills/dev-orchestration/group-chat.md) | 项目群渲染规范（确定性入口、四角色发送者角标、双引擎头像与 Markdown 降级） |
 | [skills/dev-orchestration/assets/](skills/dev-orchestration/assets/) | 离线开源资产：Lorelei (CC0) + React Nice Avatar (MIT) 双引擎部件包（58 KB）与官方 Agent Logo |
-| [skills/dev-orchestration/scripts/group_chat.py](skills/dev-orchestration/scripts/group_chat.py) | 项目群确定性 HTML / Markdown 渲染器（含长对话原生 `<details>` 折叠与头像自动复用） |
-| [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（支持 `mix` / `lorelei` / `nice` 与 `--skip-existing`） |
+| [skills/dev-orchestration/scripts/group_chat.py](skills/dev-orchestration/scripts/group_chat.py) | 项目群确定性 HTML / Markdown 渲染器（`<details>` 折叠与头像自动复用） |
+| [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（`mix` / `lorelei` / `nice` 与 `--skip-existing`） |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |
 | [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 确定性 `revision` 版本摘要计算与独立审查门禁校验 |
 | [skills/dev-orchestration/scripts/sessions.py](skills/dev-orchestration/scripts/sessions.py) | 跨平台编排子会话只读扫描与安全归档/清理 |
 | [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) · [test_avatar.py](skills/dev-orchestration/scripts/test_avatar.py) · [test_group_chat.py](skills/dev-orchestration/scripts/test_group_chat.py) | 离线自动化测试 |
 
-本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`，运行态以 Orca 的实时任务与会话状态为准。中断后通过 Orca 实时状态恢复，无法确认当前版本的验证结果时按风险分档重新核验。
+本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`，运行态以 Orca 实时任务与会话状态为准；中断后据此恢复，无法确认当前版本的验证结果时按风险分档重新核验。

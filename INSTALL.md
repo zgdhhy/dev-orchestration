@@ -54,7 +54,7 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 ## 4. 更新与恢复
 
-在仓库内核对 `git remote get-url origin`、`git status -sb`，保留本机工作，干净的 `main` 分支执行 `git pull --ff-only`。若有未推送提交或分叉，先核对差异，不强制重置。目录链接会立即反映仓库改动。若 `trigger.md` 更新，单独合并规则区块。检查每个链接下的 `SKILL.md` 都指向同一文件，运行 README 的离线测试，并在新会话点名预演。
+在仓库内核对 `git remote get-url origin`、`git status -sb`，保留本机工作，干净的 `main` 分支执行 `git pull --ff-only`。若有未推送提交或分叉，先核对差异，不强制重置。目录链接会立即反映仓库改动。若 `trigger.md` 更新，单独合并规则区块。检查每个链接下的 `SKILL.md` 都指向同一文件，运行 [README 的离线测试](README.md#离线测试)，并在新会话点名预演。
 
 恢复时保留当前改动，移开确认属于本技能的链接后还原备份。卸载只解除本技能链接、移除对应规则区块，避免递归删除链接目标。卸载共享目录前先检查其他客户端。
 
@@ -62,23 +62,9 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 在 Orca 工作区中，使用 `python3 "$SKILL_DIR/scripts/plan.py" --whitelist` 查看实时目录，`--list` 仅展示可派发项。无法指定型号的 Agent（`default_only`）仅供查看。每次调用实时查询目录。
 
-首次使用先按 [README](README.md#首次授权与预演) 通过对话授权。新建白名单或调整模型时，主控会先查询实时目录与公开模型评测榜（如 Artificial Analysis、SWE-bench、Terminal-Bench、LMArena 等），结合你的本机额度情况给出推荐配置与模型 `note` 草案，经你核对确认后再用 `--set-whitelist` 增量写入。
+首次使用先按 [README](README.md#首次授权与预演) 通过对话授权。新建白名单或调整模型时，主控按[白名单维护流程](skills/dev-orchestration/workflow.md#3-whitelist--profile-maintenance)查询实时目录与公开评测榜，结合本机额度给出推荐配置与模型 `note` 草案，经你确认后再用 `--set-whitelist` 增量写入；增量 JSON 示例同见该流程。
 
-唯一授权文件是 `~/.config/dev-orchestration/whitelist.json`，不随 Git 同步。文件不存在、为空或没有授权时禁止派发。升级时保留已有开关。以下示例分别展示精确授权与渠道授权。
-
-```json
-{
-  "agent-a": {
-    "enabled": true,
-    "note": "终端与代码编辑稳定",
-    "models": {"model-x": true},
-    "profiles": {
-      "model-x": {"tier": "high", "cost": "high", "note": "适合根因调试与高风险审计"}
-    }
-  },
-  "agent-b": {"enabled": true, "prefixes": ["provider/"], "models": {"provider/excluded": false}}
-}
-```
+唯一授权文件是 `~/.config/dev-orchestration/whitelist.json`，不随 Git 同步。文件不存在、为空或没有授权时禁止派发。升级时保留已有开关。字段语义：
 
 - `enabled` 控制整个 Agent。关闭会保留原有授权与画像，允许关闭最后一个 Agent。
 - 省略 `prefixes` 或传入空数组时，仅允许 `models` 中明确标为 `true` 的型号。
@@ -88,7 +74,4 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 
 ## 6. 跨平台编排对话管理
 
-通过 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex、OpenCode、Claude Code、Antigravity 与 Orca 历史会话库中的编排子会话：
-
-- `scan` 只读盘点全部平台编排子会话（优先通过 Orca 正向血缘直接映射底层原生 ID，再以首轮派发特征兜底，不碰普通对话与打开标签页）。
-- `clean` 默认预演，加 `--execute` 才删除（Codex 可加 `--archive` 归档）；清理 Orca 历史库需退出 Orca 后执行 `clean --agents orca --execute`（自动备份）。
+通过 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex、OpenCode、Claude Code、Antigravity 与 Orca 历史会话库中的编排子会话：`scan` 只读盘点（优先 Orca 血缘映射原生 ID，首轮派发特征兜底，不碰普通对话与打开标签页）；`clean` 默认预演，加 `--execute` 才删除（Codex 可 `--archive` 归档）。清理 Orca 历史库需退出 Orca 后执行 `clean --agents orca --execute`（自动备份）。完整参数见 [workflow.md §5](skills/dev-orchestration/workflow.md#5-cross-platform-worker-session-cleanup-sessionspy)。

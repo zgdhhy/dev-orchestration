@@ -160,8 +160,28 @@ def test_markdown_fallback():
     assert "**等待拍板**：确认合入 wt-auth" in md
 
 
+def test_strip_at_after_cjk_preserves_emails():
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import group_chat
+
+    members = {"w1": {"name": "夏禾"}}
+    assert "@" not in group_chat.format_rich_text("请@{w1}处理", members)
+    assert "@" not in group_chat.normalize_message_text("请@{w1}处理", members)
+    assert "@" not in group_chat.format_rich_text("找@夏禾确认", members)
+    assert "@" not in group_chat.format_rich_text("接手后）@{w1}跟进", members)
+    assert "@" not in group_chat.normalize_message_text("接手后）@{w1}跟进", members)
+    assert "user@example.com" in group_chat.format_rich_text("联系 user@example.com 核对", members)
+    assert "用户@example.com" in group_chat.format_rich_text("请联系 用户@example.com", members)
+    assert "用户@example.com" in group_chat.normalize_message_text("请联系 用户@example.com", members)
+    spec = sample_spec(msg_count=2)
+    spec["messages"][1]["card"] = {"title": "核对", "items": ["Ask @{w1} now"]}
+    md = run_gc(spec, "--markdown")
+    assert "@" not in md and "{w1}" not in md and "Ask " in md
+
+
 if __name__ == "__main__":
     test_html_render_and_incremental_avatar_reuse()
     test_long_thread_folding_and_english_mode()
     test_markdown_fallback()
+    test_strip_at_after_cjk_preserves_emails()
     print("group chat renderer OK")

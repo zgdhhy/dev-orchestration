@@ -69,19 +69,19 @@ def _orca_json(cli, *args, timeout=45):
 
 def _normalize_model(raw):
     efforts = [e["value"] for e in raw.get("efforts", []) if isinstance(e, dict) and e.get("value")]
-    item = {
-        "id": raw["id"],
-        "efforts": efforts,
-    }
-    if raw.get("label"):
-        item["label"] = raw["label"]
-    if raw.get("description"):
-        item["description"] = raw["description"]
+    item = {"id": raw["id"], "efforts": efforts}
+    for key in ("label", "description"):
+        if raw.get(key):
+            item[key] = raw[key]
     if raw.get("isDefault"):
         item["is_default"] = True
     if raw.get("defaultEffort"):
         item["default_effort"] = raw["defaultEffort"]
     return item
+
+
+def _tid(value):
+    return isinstance(value, str) and bool(value) and value == value.strip()
 
 
 def catalog(cli, agent_ids=None):
@@ -127,8 +127,7 @@ def catalog(cli, agent_ids=None):
 
     if not installed:
         return {"agents": {}}
-    workers = min(8, len(installed))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=min(8, len(installed))) as pool:
         results = list(pool.map(inspect_agent, installed))
     return {"agents": {item["id"]: item for item in results}}
 
@@ -164,7 +163,7 @@ def _validate_profile(agent, mid, prof):
 
 
 def _validate_rule(agent, cfg):
-    if not isinstance(agent, str) or not agent or agent != agent.strip():
+    if not _tid(agent):
         raise ValueError("Invalid agent ID")
     if not isinstance(cfg, dict) or not cfg or set(cfg) - {"enabled", "models", "prefixes", "note", "profiles"}:
         raise ValueError(f"{agent} only supports enabled, models, prefixes, note, and profiles")
@@ -174,8 +173,7 @@ def _validate_rule(agent, cfg):
         raise ValueError(f"{agent}.note must be a string")
     models = cfg.get("models", {})
     if not isinstance(models, dict) or not all(
-        isinstance(mid, str) and mid and mid == mid.strip() and isinstance(flag, bool)
-        for mid, flag in models.items()
+        _tid(mid) and isinstance(flag, bool) for mid, flag in models.items()
     ):
         raise ValueError(f"{agent}.models must map model IDs to booleans")
     prefixes = cfg.get("prefixes", [])
@@ -189,7 +187,7 @@ def _validate_rule(agent, cfg):
     if not isinstance(profiles, dict):
         raise ValueError(f"{agent}.profiles must be a JSON object")
     for mid, prof in profiles.items():
-        if not isinstance(mid, str) or not mid or mid != mid.strip():
+        if not _tid(mid):
             raise ValueError(f"Invalid model ID in {agent}.profiles")
         _validate_profile(agent, mid, prof)
 

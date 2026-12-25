@@ -25,6 +25,10 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _git(*args, cwd, text=True):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=text)
+
+
 def _parse_porcelain_z(raw):
     tokens = raw.split(b"\0")
     paths = set()
@@ -32,18 +36,15 @@ def _parse_porcelain_z(raw):
     while i < len(tokens):
         entry = tokens[i]
         i += 1
-        if not entry:
-            continue
-        if len(entry) < 4:
+        if not entry or len(entry) < 4:
             continue
         status = entry[:2].decode("utf-8", errors="replace")
         rel = entry[3:].decode("utf-8", errors="surrogateescape")
         paths.add(rel)
         # Renames and copies emit the original path as the next NUL-delimited token.
-        if "R" in status or "C" in status:
-            if i < len(tokens) and tokens[i]:
-                paths.add(tokens[i].decode("utf-8", errors="surrogateescape"))
-                i += 1
+        if ("R" in status or "C" in status) and i < len(tokens) and tokens[i]:
+            paths.add(tokens[i].decode("utf-8", errors="surrogateescape"))
+            i += 1
     return sorted(paths)
 
 
@@ -87,40 +88,22 @@ def compute_revision(cwd=None, paths=None):
     if paths:
         return _hash_paths(base, paths)
 
-    top = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=base,
-        capture_output=True,
-        text=True,
-    )
+    top = _git("rev-parse", "--show-toplevel", cwd=base)
     if top.returncode != 0 or not top.stdout.strip():
         return _hash_paths(base, [str(base)])
 
     repo_root = Path(top.stdout.strip()).resolve()
-    head_proc = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-    )
+    head_proc = _git("rev-parse", "HEAD", cwd=repo_root)
     head = head_proc.stdout.strip() if head_proc.returncode == 0 and head_proc.stdout.strip() else "unborn"
 
-    status_proc = subprocess.run(
-        ["git", "status", "--porcelain=v1", "-z", "-uall"],
-        cwd=repo_root,
-        capture_output=True,
-    )
+    status_proc = _git("status", "--porcelain=v1", "-z", "-uall", cwd=repo_root, text=False)
     require(status_proc.returncode == 0, "Failed to inspect git status")
     porcelain = status_proc.stdout
     if not porcelain:
         return {"kind": "git", "revision": head, "head": head, "dirty": False}
 
     changed_paths = _parse_porcelain_z(porcelain)
-    cached_proc = subprocess.run(
-        ["git", "diff", "--cached", "--binary"],
-        cwd=repo_root,
-        capture_output=True,
-    )
+    cached_proc = _git("diff", "--cached", "--binary", cwd=repo_root, text=False)
     require(cached_proc.returncode == 0, "Failed to inspect staged git diff")
 
     h = hashlib.sha256()

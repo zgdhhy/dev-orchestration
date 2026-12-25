@@ -19,6 +19,7 @@ PANE_SID_RE = re.compile(r"structured-agent-session-([0-9a-f-]+)")
 UUID_JSONL_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$")
 ACTIVE_STATES = {"starting", "running", "waiting", "queued", "pending"}
 ALL_AGENTS = ("codex", "opencode", "claude", "antigravity", "orca")
+ORCA_QUIT_CMD = f"python3 -B {Path(__file__).resolve()} clean --agents orca --execute"
 
 
 def _norm_ts(raw):
@@ -434,7 +435,7 @@ def clean_sessions(targets=None, dispatches=None, agents=None, archive=False, in
             raise ValueError(f"Target '{x['target']}' does not support archiving; --archive is codex-only")
         if x["agent"] == "orca" and running_pid is not None:
             if targets or agents == ["orca"]:
-                raise ValueError(f"Orca is running (PID {running_pid}); quit Orca completely, then run: python3 -B {Path(__file__).resolve()} clean --agents orca --execute")
+                raise ValueError(f"Orca is running (PID {running_pid}); quit Orca completely, then run: {ORCA_QUIT_CMD}")
             skipped_orca.append(x)
             continue
         runnable.append(x)
@@ -473,7 +474,7 @@ def clean_sessions(targets=None, dispatches=None, agents=None, archive=False, in
         out["backups"] = backups
     if skipped_orca:
         out["skipped_orca"] = len(skipped_orca)
-        out["hint"] = f"Orca is running (PID {running_pid}); skipped {len(skipped_orca)} Orca DB session(s). Quit Orca completely, then run: python3 -B {Path(__file__).resolve()} clean --agents orca --execute"
+        out["hint"] = f"Orca is running (PID {running_pid}); skipped {len(skipped_orca)} Orca DB session(s). Quit Orca completely, then run: {ORCA_QUIT_CMD}"
     return out
 
 
@@ -488,12 +489,11 @@ def main():
     p.add_argument("--cli", help="Explicit Orca CLI path")
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("scan", help="Read-only scan of orchestration worker sessions")
-    sp.add_argument("--agents")
-    sp.add_argument("--dispatches")
     cp = sub.add_parser("clean", help="Clean finished worker sessions (dry-run by default; pass --execute to apply)")
-    cp.add_argument("--agents")
+    for subp in (sp, cp):
+        subp.add_argument("--agents")
+        subp.add_argument("--dispatches")
     cp.add_argument("--targets")
-    cp.add_argument("--dispatches")
     cp.add_argument("--archive", action="store_true")
     cp.add_argument("--include-unverified", action="store_true")
     cp.add_argument("--execute", action="store_true")

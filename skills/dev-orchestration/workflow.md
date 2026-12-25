@@ -1,40 +1,41 @@
 ## Operations Runbook (Orca)
 
-Keep the working directory fixed and treat Orca's live state (`run-current`, `worker-list`, `worker-show`, `inbox`) as the source of truth. Aside from `~/.config/dev-orchestration/whitelist.json`, this skill stores no persistent state files (any Project Group Chat HTML visuals live strictly in `ORCA_CHAT_SCRATCH_DIR` per [group-chat.md](group-chat.md)).
+Keep the working directory fixed; treat Orca's live state (`run-current`, `worker-list`, `worker-show`, `inbox`) as source of truth. Only `~/.config/dev-orchestration/whitelist.json` persists (Project Group Chat visuals stay in `ORCA_CHAT_SCRATCH_DIR` per [group-chat.md](group-chat.md)).
 
 ### 1. Plan & Dispatch (`plan.py` + Orca Native)
 
-Inspect authorized candidates with `python3 "$SKILL_DIR/scripts/plan.py" --list`, then validate each dispatch batch (initial, advisor, escalation, or audit) with `--assign '<JSON>'`. `--assign` queries only the agents referenced in that batch to avoid redundant full catalog scans. Never hand-assemble `--agent/--model/--effort` flags or fall back to an unknown default.
+Inspect candidates via `python3 "$SKILL_DIR/scripts/plan.py" --list`, then validate every dispatch batch with `--assign '<JSON>'` (queries only referenced agents). Never hand-assemble `--agent/--model/--effort` flags or fall back to unknown defaults.
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"API Engineer","difficulty":"medium","agent":"actual-agent","model":"actual-model","effort":"medium"}]'
 ```
 
-Each entry requires `role`, `difficulty` (`low|medium|high|extreme`), `agent`, `model`, and explicit `effort` (or `null` only when the model exposes no `efforts`); `domain` and extra notes are optional. Review any soft `warnings`, and re-evaluate `difficulty` before downstream or escalation dispatches. Dry-runs stop after validating assignments and plan.
+Required fields: `role`, `difficulty` (`low|medium|high|extreme`), `agent`, `model`, explicit `effort` (`null` only when `efforts` is empty); `domain`/notes optional. Review soft `warnings` and re-evaluate `difficulty` before downstream or escalation dispatches. Dry-runs stop here.
 
-For real dispatches, launch workers directly via Orca's official `orchestration` guide (`worker-start` using each returned `args` item and `--spec-file <path>` for multiline specs). Write outcome-driven specs covering: **goal**, **workspace/read-only scope**, **lightweight shared contracts** (only what consumers must agree on — no rigid schema required), **acceptance criteria**, and **required verification evidence**. Advisors and auditors must be instructed as read-only.
+For real dispatches, launch via Orca's `orchestration` guide (`worker-start` using returned `args`, `--spec-file <path>` for multiline specs). Write outcome-driven specs: **goal**, **workspace/read-only scope**, **lightweight shared contracts**, **acceptance criteria**, and **required evidence**. Advisors and auditors must stay read-only.
 
 ### 2. Worktree Isolation, Integration & Rework (`send` First)
 
-- **Workspace selection**: Use `--worktree current` for read-only tasks or a single active code-writing track. Default to isolated `--worktree new-child --name <short-name>` when running **2+ parallel code-writing workers**, so workers can explore and edit autonomously without brittle pre-declared file lists.
-- **Integration**: Once parallel child worktrees settle, integrate branches back into the main workspace in dependency order and run combined verification. Resolve trivial conflicts directly; delegate complex cross-module conflicts or integration failures to a capable worker. Never overwrite or reset user changes unilaterally.
-- **Rework & recovery**: Prefer Orca's native `send` to resume the original worker for localized fixes, missing tests, or missing evidence (preserving its full context). Escalate `effort` or spawn a higher-tier worker only when the original model shows capability/instruction gaps, persistent outages/rate limits, or fails to fix the issue after one round (still capped at 2 automatic rework rounds). Follow Orca's `references/recovery-and-cleanup.md` on unknown/lost worker states; never duplicate dispatches blindly.
+- **Workspace**: `--worktree current` for read-only or single code-writing track; isolated `--worktree new-child --name <short-name>` for **2+ parallel code-writing workers**.
+- **Integration**: Merge settled child branches in dependency order and run combined verification. Resolve trivial conflicts directly; delegate complex conflicts/failures. Never overwrite or reset user changes unilaterally.
+- **Rework & recovery**: Prefer Orca `send` to resume the original worker (preserving context). Escalate `effort` or spawn a higher-tier worker only for capability/instruction gaps, persistent outages/rate limits, or a failed first rework (cap: 2 automatic rounds). On unknown/lost states, follow Orca's `references/recovery-and-cleanup.md`; never duplicate dispatches blindly.
 
 ### 3. Whitelist & Profile Maintenance
 
-Use `plan.py --whitelist` to inspect live models and profiles read-only. When initializing or updating: (1) inspect live catalog; (2) check public benchmark leaderboards (explicitly note if unavailable — never guess from names); (3) reflect user quota/cost constraints; (4) get explicit confirmation before running `plan.py --set-whitelist '<incremental JSON>'`:
-- Exact allowlist: `{"agent-a":{"enabled":true,"models":{"model-x":true}}}`
-- Channel prefix allowlist: `{"agent-b":{"enabled":true,"prefixes":["provider/"],"models":{"provider/excluded":false}}}` (non-empty `prefixes` restricts the agent to matching channels; explicit `false` always wins; pass `[]` to return to exact mode)
-- Notes & profiles: `{"agent-a":{"note":"Reliable sandbox","profiles":{"model-x":{"tier":"high","cost":"high","note":"Strong root-cause debugging"}}}}` (`tier`/`cost`: `low|medium|high`; `null`/`""` clears)
-- Disable agent: `{"agent-a":{"enabled":false}}` (preserves saved toggles and profiles)
+Inspect read-only via `plan.py --whitelist`. Before changing: (1) check live catalog; (2) check public benchmarks (state if unavailable — never guess from names); (3) match quota/cost limits; (4) get user confirmation before `plan.py --set-whitelist '<incremental JSON>'` (full semantics: [INSTALL.md §5](../../INSTALL.md#5-本机白名单)).
+
+- Exact: `{"agent-a":{"enabled":true,"models":{"model-x":true}}}`
+- Prefix channel: `{"agent-b":{"enabled":true,"prefixes":["provider/"],"models":{"provider/excluded":false}}}` (explicit `false` wins; `[]` returns to exact mode)
+- Profiles: `{"agent-a":{"note":"...","profiles":{"model-x":{"tier":"high","cost":"high","note":"..."}}}}` (`low|medium|high`; `null`/`""` clears)
+- Disable: `{"agent-a":{"enabled":false}}` (keeps saved toggles/profiles)
 
 ### 4. Risk-Based Review & Deterministic Revision (`tasks.py`)
 
-Select review level by delivery risk from [SKILL.md](SKILL.md):
-- **Low risk**: Coordinator checks criteria against diffs/outputs/tests and reports results as a self-check. Skip auditor dispatch and `tasks.py review`.
-- **Standard / High risk**: Lock the exact version before dispatching a fresh read-only auditor using `python3 "$SKILL_DIR/scripts/tasks.py" revision [--cwd DIR] [--paths ...]` (outputs Git `HEAD` plus a deterministic digest of staged/unstaged/untracked changes, or a file-set digest for non-Git targets). Re-run `revision` after review; any change invalidates the verdict.
+Match review depth to [SKILL.md](SKILL.md) delivery risk:
+- **Low**: Coordinator self-checks criteria against diffs/outputs/tests; skip auditor and `tasks.py review`.
+- **Standard / High**: Lock exact version via `python3 "$SKILL_DIR/scripts/tasks.py" revision [--cwd DIR] [--paths ...]` before dispatching a fresh read-only auditor; re-run `revision` after review (any delta invalidates the verdict).
 
-Provide the auditor with the request, refinements, locked `revision`, acceptance criteria, and `required` checks (`code`: must include `Code Review`, `Acceptance Testing`; `general`: must include `Deliverable Review`, `Requirement Verification`; hybrid uses `general` + both code checks). Pipe `{"gate": gateObj, "report": reportObj}` to `python3 "$SKILL_DIR/scripts/tasks.py" review`:
+Give the auditor the request, refinements, locked `revision`, acceptance criteria, and `required` checks (`code`: `Code Review`, `Acceptance Testing`; `general`: `Deliverable Review`, `Requirement Verification`; hybrid uses `general` + both code checks). Pipe `{"gate": gateObj, "report": reportObj}` to `python3 "$SKILL_DIR/scripts/tasks.py" review`:
 
 ```json
 {"kind":"general","revision":"actual-revision","developers":["worker-session-id"],"required":["Deliverable Review","Requirement Verification","Key Claims Fact-Check"]}
@@ -44,11 +45,11 @@ Provide the auditor with the request, refinements, locked `revision`, acceptance
 {"revision":"actual-revision","reviewer":"auditor-session-id","checks":{"Deliverable Review":{"status":"pass","evidence":"Listed inspected scope and conclusions"},"Requirement Verification":{"status":"blocked","evidence":"Missing source material"}},"findings":[]}
 ```
 
-- **Check statuses**: `pass` (verified), `fail` (demonstrated defect/unmet criterion), `blocked` (missing evidence -> `unverified`), `na` (objective OS/hardware/read-only restriction; must explain reason, scope, and substitute evidence; returned in `limitations` and disclosed at delivery; skipping every required check stays `unverified`).
-- **Findings**: Any check may report `findings` (`severity`: `P0`–`P3`, `detail` with location, reproduction/evidence, impact, suggested fix). Only `P0`/`P1` or a `fail` required check fail the review.
-- **Coordinator-closed small correction**: After a completed standard review, the coordinator may close an isolated, mechanically verifiable fix (no `P0`, core logic change, or scope growth) by verifying the old/new `revision` delta, reproducing the original failure, rerunning affected checks/regressions, and reporting the original audit and coordinator verification separately. All high-risk, `P0`, core, or uncertain rework requires a fresh independent audit.
+- **Statuses**: `pass` (verified), `fail` (reproduced defect/violation), `blocked` (missing evidence -> `unverified`), `na` (objective restriction with reason/scope/substitute evidence; disclosed in `limitations`; all `na` -> `unverified`). User-mandated tests and safety-critical items still require empirical evidence.
+- **Findings**: `P0`–`P3` with location, reproduction/evidence, impact, fix. Only `P0`/`P1` or a `fail` required check blocks; extra checks, style nits, and unrelated legacy issues never block (still report P0/P1 found by extra checks separately).
+- **Coordinator-closed small fix**: After a completed standard review, coordinator may close an isolated, mechanically verifiable fix (no `P0`, core logic change, or scope growth) by checking old/new `revision` delta, reproducing the original failure, rerunning checks/regressions, and reporting audit vs. coordinator verification separately. High-risk, `P0`, core, or uncertain rework needs a fresh audit.
 
 ### 5. Cross-Platform Worker Session Cleanup (`sessions.py`)
 
-- Preview: `python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]` (maps native sessions via Orca lineage + domain DB; never touches normal chats or active sessions).
-- Execute only after confirmation: `clean --execute` (supports `--dispatches`, `--archive` for Codex, `--include-unverified`). For Orca history DB cleanup, fully quit Orca first and run `clean --agents orca --execute` (creates a SQLite backup first).
+- Preview: `python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]` (maps native sessions via Orca lineage + domain DB; skips normal/active chats).
+- Execute only after confirmation: `clean --execute` (`--dispatches`, `--archive` for Codex, `--include-unverified`). For Orca DB cleanup, fully quit Orca first and run `clean --agents orca --execute` (creates SQLite backup first).
