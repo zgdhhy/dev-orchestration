@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 .DS_Store
+orca-plugin/.orca/
+.orca-group.json
+

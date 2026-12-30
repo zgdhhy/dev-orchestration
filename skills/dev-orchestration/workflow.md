@@ -1,6 +1,6 @@
 ## Operations Runbook (Orca)
 
-Keep the working directory fixed; treat Orca's live state (`run-current`, `worker-list`, `worker-show`, `inbox`) as source of truth. Only `~/.config/dev-orchestration/whitelist.json` persists (Project Group Chat visuals stay in `ORCA_CHAT_SCRATCH_DIR` per [group-chat.md](group-chat.md)).
+Keep the working directory fixed; treat Orca's live state (`run-current`, `worker-list`, `worker-show`, `inbox`) as source of truth. Only `~/.config/dev-orchestration/whitelist.json` persists long-term; single-task Project Group Chat event streams stay out-of-tree under `~/.local/state/dev-orchestration/groups/<workspace-hash>/` per [group-chat.md](group-chat.md) so `git status` and `tasks.py revision` remain clean.
 
 ### 1. Plan & Dispatch (`plan.py` + Orca Native)
 
@@ -12,7 +12,7 @@ python3 "$SKILL_DIR/scripts/plan.py" --assign '[{"role":"API Engineer","difficul
 
 Required fields: `role`, `difficulty` (`low|medium|high|extreme`), `agent`, `model`, explicit `effort` (`null` only when `efforts` is empty); `domain`/notes optional. Review soft `warnings` and re-evaluate `difficulty` before downstream or escalation dispatches. Dry-runs stop here.
 
-For real dispatches, launch via Orca's `orchestration` guide (`worker-start` using returned `args`, `--spec-file <path>` for multiline specs). Write outcome-driven specs: **goal**, **workspace/read-only scope**, **lightweight shared contracts**, **acceptance criteria**, and **required evidence**. Advisors and auditors must stay read-only.
+For real dispatches, launch via Orca's `orchestration` guide (`worker-start` using returned `args`, `--spec-file <path>` for multiline specs). Register each launched collaborator in the Project Group (`group_chat.py member --dispatch-id <ctx_...> --worktree <name>`) and instruct them to post only at the 4 milestones via `dev-orchestration-group` MCP or `group_chat.py say`. Write outcome-driven specs: **goal**, **workspace/read-only scope**, **lightweight shared contracts**, **acceptance criteria**, and **required evidence**. Advisors and auditors must stay read-only. For blocking user decisions, link `group_chat.py decision --gate-id <gate_id>` with `orca orchestration gate-create`.
 
 ### 2. Worktree Isolation, Integration & Rework (`send` First)
 
@@ -49,7 +49,8 @@ Give the auditor the request, refinements, locked `revision`, acceptance criteri
 - **Findings**: `P0`–`P3` with location, reproduction/evidence, impact, fix. Only `P0`/`P1` or a `fail` required check blocks; extra checks, style nits, and unrelated legacy issues never block (still report P0/P1 found by extra checks separately).
 - **Coordinator-closed small fix**: After a completed standard review, coordinator may close an isolated, mechanically verifiable fix (no `P0`, core logic change, or scope growth) by checking old/new `revision` delta, reproducing the original failure, rerunning checks/regressions, and reporting audit vs. coordinator verification separately. High-risk, `P0`, core, or uncertain rework needs a fresh audit.
 
-### 5. Cross-Platform Worker Session Cleanup (`sessions.py`)
+### 5. Targeted Disband & Cross-Platform Worker Session Cleanup (`sessions.py`)
 
-- Preview: `python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]` (maps native sessions via Orca lineage + domain DB; skips normal/active chats).
-- Execute only after confirmation: `clean --execute` (`--dispatches`, `--archive` for Codex, `--include-unverified`). For Orca DB cleanup, fully quit Orca first and run `clean --agents orca --execute` (creates SQLite backup first).
+- **On `解散群聊`**: Run `python3 -B "$SKILL_DIR/scripts/group_chat.py" disband` (add `--clear` after optional HTML/Markdown export) to obtain the exact `dispatches` and `worktrees` recorded for the task, then confirm before executing `sessions.py clean --dispatches <ids> --execute` and `orca worktree rm <wt>`.
+- **Full cross-platform scan**: `python3 -B "$SKILL_DIR/scripts/sessions.py" scan [--agents ...] [--dispatches ctx_xxx]` (maps native sessions via Orca lineage + domain DB; skips normal/active chats).
+- **Execute only after confirmation**: `clean --execute` (`--dispatches`, `--archive` for Codex, `--include-unverified`). For Orca DB cleanup, fully quit Orca first and run `clean --agents orca --execute` (creates SQLite backup first).

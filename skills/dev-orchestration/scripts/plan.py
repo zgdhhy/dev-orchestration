@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,11 +10,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from filelock import exclusive_lock  # noqa: E402
 
 DIFFICULTIES = ("low", "medium", "high", "extreme")
 LEVELS = ("low", "medium", "high")
@@ -22,17 +25,8 @@ EXTREME_EFFORTS = {"max", "ultra", "persistent"}
 
 @contextmanager
 def _directory_lock(directory):
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-    if fcntl is None:
+    with exclusive_lock(directory):
         yield
-        return
-    # The directory stays stable across atomic replacements of the whitelist.
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
 
 
 def resolve_cli(explicit=None):
@@ -84,7 +78,63 @@ def _tid(value):
     return isinstance(value, str) and bool(value) and value == value.strip()
 
 
-def catalog(cli, agent_ids=None):
+def _catalog_cache_path(cli):
+    base = Path(os.getenv("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "dev-orchestration"
+    key = hashlib.sha1(str(cli).encode("utf-8")).hexdigest()[:10]
+    return base / f"catalog-{key}.json"
+
+
+def _read_catalog_cache(cli, ttl_seconds, agent_ids=None):
+    if ttl_seconds <= 0:
+        return None
+    path = _catalog_cache_path(cli)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        ts = float(payload.get("ts") or 0)
+        if time.time() - ts > ttl_seconds:
+            return None
+        agents = payload.get("agents")
+        if not isinstance(agents, dict):
+            return None
+        if agent_ids is not None:
+            wanted = set(agent_ids)
+            if not wanted.issubset(agents.keys()):
+                return None
+            return {"agents": {k: agents[k] for k in wanted}}
+        if payload.get("complete"):
+            return {"agents": agents}
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+def _write_catalog_cache(cli, data, complete=False):
+    path = _catalog_cache_path(cli)
+    try:
+        with exclusive_lock(path.parent):
+            existing = {}
+            if path.is_file():
+                try:
+                    prev = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(prev.get("agents"), dict):
+                        existing = prev["agents"]
+                except (OSError, ValueError):
+                    existing = {}
+            merged = dict(existing, **data.get("agents", {})) if not complete else dict(data.get("agents", {}))
+            payload = {"ts": time.time(), "complete": complete, "agents": merged}
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                pending = Path(tmp) / path.name
+                pending.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                pending.replace(path)
+    except OSError:
+        pass
+
+
+def catalog(cli, agent_ids=None, cache_ttl=0):
+    if cache_ttl > 0:
+        cached = _read_catalog_cache(cli, cache_ttl, agent_ids=agent_ids)
+        if cached is not None:
+            return cached
     code, body = _orca_json(cli, "agent", "installed")
     if code != 0 or not body.get("ok"):
         raise RuntimeError("Failed to query installed Orca agents")
@@ -129,7 +179,10 @@ def catalog(cli, agent_ids=None):
         return {"agents": {}}
     with ThreadPoolExecutor(max_workers=min(8, len(installed))) as pool:
         results = list(pool.map(inspect_agent, installed))
-    return {"agents": {item["id"]: item for item in results}}
+    result = {"agents": {item["id"]: item for item in results}}
+    if cache_ttl > 0:
+        _write_catalog_cache(cli, result, complete=(agent_ids is None))
+    return result
 
 
 def whitelist_path():
@@ -395,6 +448,7 @@ def assign(tasks, data):
 def main():
     parser = argparse.ArgumentParser(description="Discover Orca agents/models and validate dispatch args.")
     parser.add_argument("--cli", help="Explicit Orca CLI path")
+    parser.add_argument("--cache-ttl", type=int, default=0, help="Optional catalog cache TTL in seconds for --list/--assign (default: 0, live query)")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--list", action="store_true", help="Discover and return whitelist-authorized Orca agents and models")
     action.add_argument("--assign", type=json.loads, help="Validate a dispatch assignment JSON array and emit Orca CLI args")
@@ -411,7 +465,7 @@ def main():
             if args.whitelist:
                 output = whitelist_view(catalog(cli), rules)
             elif args.list:
-                raw = catalog(cli)
+                raw = catalog(cli, cache_ttl=args.cache_ttl)
                 if not raw.get("agents"):
                     parser.error("No installed agents found in the current Orca environment")
                 data = apply_whitelist(raw, rules)
@@ -427,7 +481,7 @@ def main():
                     if isinstance(t, dict) and isinstance(t.get("agent"), str) and t["agent"].strip()
                 }
                 # Query only the agents referenced by this batch instead of rescanning every installed client.
-                raw = catalog(cli, agent_ids=requested)
+                raw = catalog(cli, agent_ids=requested, cache_ttl=args.cache_ttl)
                 data = apply_whitelist(raw, rules)
                 output = assign(args.assign, data)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:

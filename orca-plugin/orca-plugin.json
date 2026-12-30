@@ -1,0 +1,131 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "dev-orchestration-group",
+  "name": "Project Group Chat",
+  "version": "0.1.0",
+  "description": "Interactive continuous Project Group Chat for dev-orchestration with @Mention Routing, Decision Cards, live agent presence, and standalone export.",
+  "author": {
+    "name": "zgdhhy",
+    "url": "https://github.com/zgdhhy/dev-orchestration"
+  },
+  "repository": "https://github.com/zgdhhy/dev-orchestration",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "group-chat",
+        "title": "Project Group",
+        "icon": {
+          "path": "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "src/panel.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "group-chat-editor",
+        "title": "Project Group",
+        "filenames": [".orca-group.json"],
+        "entry": "src/editor.html",
+        "priority": "default"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "group-status",
+        "text": "Group",
+        "icon": "agent",
+        "tone": "neutral",
+        "tooltip": "Open Project Group Chat",
+        "command": "group.open"
+      }
+    ],
+    "commands": [
+      {
+        "id": "group.open",
+        "title": "Project Group: Open Chat Panel",
+        "when": "workspace"
+      },
+      {
+        "id": "group.openEditor",
+        "title": "Project Group: Open Wide Tab",
+        "when": "workspace"
+      },
+      {
+        "id": "group.export",
+        "title": "Project Group: Export Archive Summary",
+        "when": "workspace"
+      },
+      {
+        "id": "group.disband",
+        "title": "Project Group: Disband Current Group",
+        "when": "workspace"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "agent.status.changed" },
+      { "on": "workspace.removed" }
+    ],
+    "hooks": [
+      { "event": "agent.launch.before", "onError": "pass" }
+    ],
+    "settings": [
+      {
+        "key": "notifyOnDecision",
+        "title": "Notify on Decision Cards",
+        "description": "Show a desktop notification when a new decision card awaits your approval.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyOnBlocked",
+        "title": "Notify when an agent is blocked",
+        "description": "Show a desktop notification when a group member enters the blocked or waiting state.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "autoCcCoordinator",
+        "title": "CC Coordinator on direct @mentions",
+        "description": "Tag direct boss @mentions as directives so the Coordinator stays synced on scope changes.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "stateRoot",
+        "title": "Custom state root directory",
+        "description": "Optional override for the out-of-tree group state root (defaults to ~/.local/state/dev-orchestration).",
+        "type": "string",
+        "default": ""
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "dev-orchestration-group",
+        "command": "node",
+        "args": ["mcp-server.mjs"]
+      }
+    ]
+  }
+}

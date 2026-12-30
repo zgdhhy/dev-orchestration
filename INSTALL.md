@@ -72,6 +72,20 @@ New-Item -ItemType Junction -Path "$HOME/.agents/skills/dev-orchestration" -Targ
 - `note`（Agent 运行时备注）和 `profiles`（模型可选画像：`tier`/`cost` 为 `low|medium|high`，`note` 为擅长或避坑备注）仅作为主控按难度平衡效果与额度的本机参考，不会自动开启授权；未配置时同样可正常派发。
 - 查看、派发、模型下架或重新上线不会修改文件。用户显式调整后，下一次派发校验也会读取最新授权。
 
-## 6. 跨平台编排对话管理
+## 6. 安装项目群原生 Orca 插件（可选，推荐）
 
-通过 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex、OpenCode、Claude Code、Antigravity 与 Orca 历史会话库中的编排子会话：`scan` 只读盘点（优先 Orca 血缘映射原生 ID，首轮派发特征兜底，不碰普通对话与打开标签页）；`clean` 默认预演，加 `--execute` 才删除（Codex 可 `--archive` 归档）。清理 Orca 历史库需退出 Orca 后执行 `clean --agents orca --execute`（自动备份）。完整参数见 [workflow.md §5](skills/dev-orchestration/workflow.md#5-cross-platform-worker-session-cleanup-sessionspy)。
+若希望在 Orca 中使用实时连续的**项目群**（右侧边栏 Panel、宽屏 Custom Editor 标签页、状态栏未读/拍板提示、`@` 点名直达及内置 MCP 发言工具），请按需安装仓库自带的 `orca-plugin/`（需 Orca `>=1.4.291`；未安装时自动降级为 `group_chat.py --markdown`）：
+
+```bash
+# 1. 先检查插件清单与最小权限集合（workspace:read / workspace:write / agent:read / terminal:send / notifications:show / storage:own / settings:own）
+orca plugin inspect ./orca-plugin --json
+
+# 2. 本地安装（首次会返回 approval_required 与确认指纹，确认权限后带上 --approve <fingerprint>）
+orca plugin install ./orca-plugin --json
+```
+
+> 安全原则：安装或升级 `trusted-worker` 插件涉及本机权限审批，请先核对 `inspect` 输出的权限清单，再由你本人显式传入 Orca 返回的 `--approve <fingerprint>`；更新仓库后如需重载插件，可执行 `orca plugin update local.dev-orchestration-group --json`。
+
+## 7. 跨平台编排对话管理
+
+通过 `python3 -B "$SKILL_DIR/scripts/sessions.py"` 统一管理 Codex、OpenCode、Claude Code、Antigravity 与 Orca 历史会话库中的编排子会话：`scan` 只读盘点（优先 Orca 血缘映射原生 ID，首轮派发特征兜底，不碰普通对话与打开标签页）；`clean` 默认预演，加 `--execute` 才删除（Codex 可 `--archive` 归档）。清理 Orca 历史库需退出 Orca 后执行 `clean --agents orca --execute`（自动备份）。完整参数见 [workflow.md §5](skills/dev-orchestration/workflow.md#5-targeted-disband--cross-platform-worker-session-cleanup-sessionspy)。
