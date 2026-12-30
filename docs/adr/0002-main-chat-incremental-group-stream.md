@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0003
 ---
 
 # Main-Chat Incremental Group Stream with Closeout Full Archive
