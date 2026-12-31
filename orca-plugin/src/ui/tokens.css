@@ -1,0 +1,218 @@
+/* Project Group Chat — Design Tokens, Reset, Base Layout & Scrollbars */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:root,
+html.light {
+  color-scheme: light;
+  --gc-mono: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  --gc-bg: var(--orca-background, #ffffff);
+  --gc-canvas: color-mix(in srgb, var(--orca-muted, #f3f4f6) 52%, var(--orca-background, #ffffff));
+  --gc-surface: var(--orca-card, #ffffff);
+  --gc-surface-fg: var(--orca-card-foreground, var(--orca-foreground, #1e2128));
+  --gc-popover: var(--orca-popover, var(--orca-card, #ffffff));
+  --gc-popover-fg: var(--orca-popover-foreground, var(--orca-foreground, #1e2128));
+  --gc-fg: var(--orca-foreground, #1e2128);
+  --gc-fg-muted: var(--orca-muted-foreground, #5a6372);
+  --gc-border: var(--orca-border, #dfe3ea);
+  --gc-border-subtle: color-mix(in srgb, var(--orca-border, #dfe3ea) 78%, transparent);
+  --gc-input-border: var(--orca-input, var(--orca-border, #d3d9e2));
+  --gc-hover: var(--orca-accent, #f2f4f7);
+  --gc-muted-surface: color-mix(in srgb, var(--orca-muted, #f1f3f6) 72%, var(--orca-card, #ffffff));
+
+  /* Accent & Action Semantics */
+  --gc-action: #2557c7;
+  --gc-focus-ring: color-mix(in srgb, var(--orca-ring, #2557c7) 42%, transparent);
+  --gc-focus-border: var(--orca-ring, #2557c7);
+  --gc-send-bg: #2557c7;
+  --gc-send-bg-hover: #1d49ad;
+  --gc-send-fg: #ffffff;
+  --gc-send-border: transparent;
+
+  /* Bubbles & Mentions */
+  --gc-bubble: var(--orca-card, #ffffff);
+  --gc-bubble-border: color-mix(in srgb, var(--orca-border, #dce1e8) 88%, transparent);
+  --gc-bubble-shadow: 0 1px 2px rgba(15, 23, 42, 0.045);
+  --gc-bubble-boss: color-mix(in srgb, #2557c7 8%, var(--orca-card, #ffffff));
+  --gc-bubble-boss-border: color-mix(in srgb, #2557c7 22%, var(--orca-border, #dce1e8));
+  --gc-mention-bg: rgba(37, 87, 199, 0.10);
+  --gc-mention-fg: #1d49ad;
+
+  /* Status & Role Semantics */
+  --gc-emerald: #06845c;
+  --gc-emerald-bg: rgba(6, 132, 92, 0.11);
+  --gc-emerald-border: rgba(6, 132, 92, 0.28);
+  --gc-amber: #b45309;
+  --gc-amber-rail: #d97706;
+  --gc-amber-bg: rgba(217, 119, 6, 0.12);
+  --gc-amber-border: rgba(217, 119, 6, 0.28);
+  --gc-danger: var(--orca-destructive, #d92d20);
+  --gc-danger-fg: #ffffff;
+  --gc-danger-bg: rgba(217, 45, 32, 0.10);
+  --gc-sky: #0369a1;
+  --gc-sky-bg: rgba(3, 105, 161, 0.11);
+  --gc-violet: #6d28d9;
+  --gc-violet-bg: rgba(109, 40, 217, 0.10);
+
+  /* Scrollbar & Elevation */
+  --gc-scroll-thumb: color-mix(in srgb, var(--orca-muted-foreground, #64748b) 36%, transparent);
+  --gc-scroll-thumb-hover: color-mix(in srgb, var(--orca-muted-foreground, #64748b) 58%, transparent);
+  --gc-shadow-pop: 0 8px 24px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --gc-shadow-modal: 0 18px 44px rgba(15, 23, 42, 0.20), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --gc-backdrop: rgba(15, 23, 42, 0.36);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not(.light) {
+    color-scheme: dark;
+  }
+}
+
+html.dark {
+  color-scheme: dark;
+  --gc-bg: var(--orca-background, #16171a);
+  --gc-canvas: color-mix(in srgb, var(--orca-muted, #1d1f24) 38%, var(--orca-background, #151619));
+  --gc-surface: var(--orca-card, #212328);
+  --gc-surface-fg: var(--orca-card-foreground, var(--orca-foreground, #eceef2));
+  --gc-popover: var(--orca-popover, var(--orca-card, #25272d));
+  --gc-popover-fg: var(--orca-popover-foreground, var(--orca-foreground, #eceef2));
+  --gc-fg: var(--orca-foreground, #eceef2);
+  --gc-fg-muted: var(--orca-muted-foreground, #a5adba);
+  --gc-border: var(--orca-border, #34373f);
+  --gc-border-subtle: color-mix(in srgb, var(--orca-border, #34373f) 82%, transparent);
+  --gc-input-border: var(--orca-input, var(--orca-border, #3b3f48));
+  --gc-hover: var(--orca-accent, #2b2e35);
+  --gc-muted-surface: color-mix(in srgb, var(--orca-muted, #292c33) 64%, var(--orca-card, #212328));
+
+  /* Accent & Action Semantics — soft tinted fill in dark mode, never blinding white */
+  --gc-action: #8cb4ff;
+  --gc-focus-ring: rgba(140, 180, 255, 0.28);
+  --gc-focus-border: color-mix(in srgb, #8cb4ff 68%, var(--orca-border, #3b3f48));
+  --gc-send-bg: color-mix(in srgb, #6ea0ff 24%, var(--orca-card, #23262c));
+  --gc-send-bg-hover: color-mix(in srgb, #6ea0ff 34%, var(--orca-card, #23262c));
+  --gc-send-fg: #d9e6ff;
+  --gc-send-border: color-mix(in srgb, #8cb4ff 34%, transparent);
+
+  /* Bubbles & Mentions — neutral elevated card, no murky navy slabs */
+  --gc-bubble: var(--orca-card, #23252a);
+  --gc-bubble-border: color-mix(in srgb, var(--orca-border, #383b44) 92%, transparent);
+  --gc-bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --gc-bubble-boss: color-mix(in srgb, #6ea0ff 10%, var(--orca-card, #23252a));
+  --gc-bubble-boss-border: color-mix(in srgb, #8cb4ff 26%, var(--orca-border, #383b44));
+  --gc-mention-bg: rgba(122, 168, 255, 0.16);
+  --gc-mention-fg: #a8c7ff;
+
+  /* Status & Role Semantics */
+  --gc-emerald: #34d399;
+  --gc-emerald-bg: rgba(52, 211, 153, 0.14);
+  --gc-emerald-border: rgba(52, 211, 153, 0.30);
+  --gc-amber: #fbbf24;
+  --gc-amber-rail: #f59e0b;
+  --gc-amber-bg: rgba(245, 158, 11, 0.15);
+  --gc-amber-border: rgba(245, 158, 11, 0.32);
+  --gc-danger: #f87171;
+  --gc-danger-fg: #ffffff;
+  --gc-danger-bg: rgba(248, 113, 113, 0.14);
+  --gc-sky: #7dd3fc;
+  --gc-sky-bg: rgba(56, 189, 248, 0.14);
+  --gc-violet: #c4b5fd;
+  --gc-violet-bg: rgba(167, 139, 250, 0.15);
+
+  /* Scrollbar & Elevation */
+  --gc-scroll-thumb: color-mix(in srgb, var(--orca-muted-foreground, #94a3b8) 38%, transparent);
+  --gc-scroll-thumb-hover: color-mix(in srgb, var(--orca-muted-foreground, #94a3b8) 62%, transparent);
+  --gc-shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --gc-shadow-modal: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --gc-backdrop: rgba(0, 0, 0, 0.56);
+}
+
+html, body {
+  height: 100%;
+  width: 100%;
+  background: var(--gc-bg);
+  color: var(--gc-fg);
+  font-family: var(--orca-font-sans, "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  background: var(--gc-bg);
+}
+
+/* Custom Slim Themed Scrollbars */
+.slim-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gc-scroll-thumb) transparent;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  .slim-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .slim-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .slim-scroll::-webkit-scrollbar-track,
+  .slim-scroll::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .slim-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--gc-scroll-thumb);
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  .slim-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: var(--gc-scroll-thumb-hover);
+  }
+}
+
+@media (forced-colors: active) {
+  .slim-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+}
+
+/* Accessible Keyboard Focus */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--gc-focus-border);
+  outline-offset: 1px;
+}
+
+.composer-input:focus-visible,
+.search-input:focus-visible {
+  outline: none;
+}
+
+/* Inline Lucide-style SVGs */
+.gc-ico,
+.gc-ico-sm {
+  flex-shrink: 0;
+  display: block;
+}
+.gc-ico { width: 15.5px; height: 15.5px; }
+.gc-ico-sm { width: 13.5px; height: 13.5px; }

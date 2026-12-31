@@ -5,11 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Project Group Chat</title>
-  <link rel="stylesheet" href="./ui.css">
+  <link rel="stylesheet" href="./ui/tokens.css">
+  <link rel="stylesheet" href="./ui/chrome.css">
+  <link rel="stylesheet" href="./ui/stream.css">
+  <link rel="stylesheet" href="./ui/bubbles.css">
+  <link rel="stylesheet" href="./ui/composer.css">
+  <link rel="stylesheet" href="./ui/overlays.css">
 </head>
 <body data-surface="editor">
   <div class="app" id="app"></div>
-  <script src="./ui.js"></script>
+  <script src="./ui/format.js"></script>
+  <script src="./ui/tokenizer.js"></script>
+  <script src="./ui/skeleton.js"></script>
+  <script src="./ui/scroll.js"></script>
+  <script src="./ui/history.js"></script>
+  <script src="./ui/cards.js"></script>
+  <script src="./ui/chrome.js"></script>
+  <script src="./ui/stream.js"></script>
+  <script src="./ui/composer.js"></script>
+  <script src="./ui/export-overlays.js"></script>
+  <script src="./ui/events.js"></script>
+  <script src="./ui/app.js"></script>
   <script>
     window.initProjectGroupUI({ surface: 'editor' })
   </script>

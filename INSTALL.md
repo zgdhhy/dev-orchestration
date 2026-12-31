@@ -84,7 +84,7 @@ orca plugin inspect ./orca-plugin --json
 orca plugin install ./orca-plugin --json
 ```
 
-> 安全原则：安装或升级 `trusted-worker` 插件涉及本机权限审批，请先核对 `inspect` 输出的权限清单，再由你本人显式传入 Orca 返回的 `--approve <fingerprint>`；更新仓库后如需重载插件，可执行 `orca plugin update local.dev-orchestration-group --json`。
+> 安全原则：安装或升级 `trusted-worker` 插件涉及本机权限审批，请先核对 `inspect` 输出的权限清单，再由你本人显式传入 Orca 返回的 `--approve <fingerprint>`；更新仓库后如需重载插件，可执行 `orca plugin update local.dev-orchestration-group --json`。连接 SSH 远端工作区时默认按 Orca 主机名复用本机免密 `ssh` 别名，若别名不同可在插件设置 `sshHostMap` 中覆盖映射。
 
 ## 7. 跨平台编排对话管理
 

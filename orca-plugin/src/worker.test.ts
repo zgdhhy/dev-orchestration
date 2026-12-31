@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -6,6 +7,7 @@ import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import type { DisbandOutput, ExportArchiveOutput, GroupStateSnapshot, ResolveDecisionOutput, SendMessageOutput } from './protocol'
+import { parseSshHostMap, resolveRemoteTarget, isValidSshTarget } from './remote'
 import { defaultRunOrcaCli } from './router'
 import { appendEvent, exportMarkdown, loadState, POINTER_FILENAME, readEvents, resolveGroupDir, writeWorkspacePointer } from './store'
 import * as main from './worker'
@@ -15,6 +17,7 @@ let tempRoot: string | undefined
 
 afterEach(async () => {
   main.setTestCliRunner(null)
+  main.setTestSshRunner(null)
   if (worker) {
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -109,13 +112,47 @@ async function waitFor(condition: () => boolean, message: string): Promise<void>
   }
 }
 
+const HAS_FLOCK_AND_PROC =
+  process.platform !== 'win32' &&
+  fs.existsSync('/usr/bin/flock') &&
+  fs.existsSync(`/proc/${process.pid}/task/${process.pid}/children`)
+
+const fallbackLockReadyAt = new Map<string, number>()
+
+function fallbackLockPath(groupDir: string): string {
+  const digest = crypto.createHash('sha1').update(fs.realpathSync(groupDir)).digest('hex').slice(0, 16)
+  return path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
+}
+
 async function holdGroupLock(groupDir: string): Promise<() => void> {
-  const holder = spawn('/usr/bin/flock', ['-x', groupDir, '-c', 'echo ready; cat'], { stdio: ['pipe', 'pipe', 'ignore'] })
-  await once(holder.stdout, 'data')
-  return () => holder.stdin.end()
+  if (HAS_FLOCK_AND_PROC) {
+    const holder = spawn('/usr/bin/flock', ['-x', groupDir, '-c', 'echo ready; cat'], { stdio: ['pipe', 'pipe', 'ignore'] })
+    await once(holder.stdout, 'data')
+    return () => holder.stdin.end()
+  }
+  const lockPath = fallbackLockPath(groupDir)
+  const fd = fs.openSync(lockPath, 'wx', 0o600)
+  fallbackLockReadyAt.set(groupDir, Date.now() + 40)
+  return () => {
+    fallbackLockReadyAt.delete(groupDir)
+    try {
+      fs.closeSync(fd)
+    } catch {
+      // ignore
+    }
+    try {
+      fs.unlinkSync(lockPath)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function waitingForGroupLock(groupDir: string): boolean {
+  if (!HAS_FLOCK_AND_PROC) {
+    const readyAt = fallbackLockReadyAt.get(groupDir)
+    return readyAt !== undefined && Date.now() >= readyAt
+  }
   const pids = fs.readFileSync(`/proc/${process.pid}/task/${process.pid}/children`, 'utf8').match(/\d+/g) ?? []
   return pids.some((pid) => {
     try {
@@ -729,6 +766,13 @@ test('exact and cached remote workspace identities beat a local row at the same 
   ], truncated: false })
   const mounted = await mountWorker(main, { host })
   worker = mounted
+  main.setTestCliRunner(async (args) => {
+    if (args[0] === 'host' && args[1] === 'list') {
+      return { ok: true, status: 'ok', stdout: JSON.stringify({ ok: true, result: { hosts: [{ kind: 'ssh', id: 'remote', name: 'remote-box' }] } }), stderr: '' }
+    }
+    return { ok: false, status: 'failed', stdout: '', stderr: 'unexpected cli' }
+  })
+  main.setTestSshRunner(async () => ({ ok: false, stdout: '', stderr: 'ssh connection refused' }))
   await mounted.request('group.getState', {})
   await mounted.emit('workspace.created', { workspaceId: remote, workspaceListId: 'remote-list', path: wsRoot, kind: 'folder', branch: 'main' })
 
@@ -741,9 +785,296 @@ test('exact and cached remote workspace identities beat a local row at the same 
     await mounted.emit('workspace.changed', { context: workspaceContext(id) })
     const state = await mounted.request('group.getState', {})
     assert.equal(state.groupKey, null)
-    assert.equal(state.workspaceError, 'Remote workspace not supported for local group')
+    assert.ok(state.workspaceError, `expected workspaceError for ${id}`)
+    if (id === remote || id === 'remote-list') {
+      assert.match(state.workspaceError!, /sshHostMap/)
+    }
     await mounted.emit('workspace.changed', { context: workspaceContext('ws_1') })
   }
+})
+
+test('SSH remote bridge syncs state, routes @mentions and gates to paired environment, writes remote pointer, and clears cleanly', async () => {
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-worker-ssh-ok-'))
+  const stateRoot = path.join(tempRoot, 'state')
+  const remoteWs = '/home/zhao/dev/demo-app'
+  const remoteGroupDir = '/home/zhao/.local/state/dev-orchestration/groups/abcdef123456'
+  const initEvt = {
+    v: 1, seq: 1, id: 'evt_init1', ts: 1000, type: 'group.init',
+    data: { group_id: 'ssh-g1', title: '远端联调群', goal: '打通 SSH', acceptance: '全部通过', risk: 'standard', lang: 'zh', workspace_root: remoteWs },
+  }
+  const bossEvt = { v: 1, seq: 2, id: 'evt_b1', ts: 1001, type: 'member.upsert', data: { id: 'boss', role: 'boss', name: '老板' } }
+  const leadEvt = {
+    v: 1, seq: 3, id: 'evt_l1', ts: 1002, type: 'member.upsert',
+    data: { id: 'owner', role: 'coordinator', name: '林深', agent: 'antigravity', dispatch_id: 'ctx_lead_r', terminal_id: 'term_r_lead' },
+  }
+  const decEvt = {
+    v: 1, seq: 4, id: 'evt_d1', ts: 1003, type: 'decision.open',
+    data: { decision_id: 'dec_r1', from: 'owner', title: '远端发布', text: '是否部署？', options: ['立即部署', '暂缓'], gate_id: 'gate_r1' },
+  }
+  const remoteEvents: Array<Record<string, unknown>> = [initEvt, bossEvt, leadEvt, decEvt]
+  const remoteKey = `${remoteGroupDir}::ssh-g1::evt_init1`
+  let remoteDisbanded = false
+  let pointerWritten: Record<string, unknown> | null = null
+  const sshTargetsUsed: string[] = []
+  const cliCalls: string[][] = []
+  const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>').toString('base64')
+
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'ws_remote', branch: 'main', displayName: 'demo-app', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'ws_remote', kind: 'worktree', name: 'demo-app', path: remoteWs, branch: 'main', hostId: 'ssh:ssh-123' }],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+      'terminal.list': { terminals: [], truncated: false },
+      'editor.open': { opened: true },
+      'statusBar.update': { ok: true },
+    },
+    settings: {
+      stateRoot,
+      sshHostMap: JSON.stringify({ 'myUbuntu-1': { ssh: 'ubuntu-alias', environment: 'myUbuntu-1' } }),
+    },
+  })
+
+  const mounted = await mountWorker(main, { host })
+  worker = mounted
+  main.setTestCliRunner(async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'host' && args[1] === 'list') {
+      return {
+        ok: true,
+        status: 'ok',
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            hosts: [
+              { kind: 'local', id: 'local', name: 'this machine' },
+              { kind: 'ssh', id: 'ssh-123', name: 'myUbuntu-1', connected: true },
+              { kind: 'environment', id: 'env-123', name: 'myUbuntu-1', platform: 'linux' },
+            ],
+          },
+        }),
+        stderr: '',
+      }
+    }
+    if (args[0] === 'orchestration' && (args[1] === 'send' || args[1] === 'gate-resolve')) {
+      return { ok: true, status: 'ok', stdout: JSON.stringify({ ok: true }), stderr: '' }
+    }
+    return { ok: false, status: 'failed', stdout: '', stderr: 'unexpected cli' }
+  })
+
+  main.setTestSshRunner(async (target, _cmd, stdinJson) => {
+    sshTargetsUsed.push(target)
+    const req = JSON.parse(stdinJson) as Record<string, unknown>
+    const op = req.op
+    if (op === 'resolve_and_sync') {
+      const sig = `v:${remoteEvents.length}:${remoteDisbanded}`
+      const changed = req.prev_sig !== sig
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          canonicalRoot: remoteWs,
+          groupDir: remoteGroupDir,
+          sig,
+          exists: remoteEvents.length > 0,
+          changed,
+          eventsContent: changed ? remoteEvents.map((e) => JSON.stringify(e)).join('\n') + '\n' : undefined,
+          avatarNames: ['gc-ssh-g1-owner.svg'],
+          avatars: (req.known_avatars as string[] || []).includes('gc-ssh-g1-owner.svg') ? undefined : { 'gc-ssh-g1-owner.svg': svgB64 },
+          remoteGroupKey: remoteEvents.length > 0 ? remoteKey : null,
+          groupId: remoteEvents.length > 0 ? 'ssh-g1' : null,
+          initEventId: remoteEvents.length > 0 ? 'evt_init1' : null,
+        }),
+        stderr: '',
+      }
+    }
+    if (op === 'stat') {
+      return {
+        ok: true,
+        stdout: JSON.stringify({ ok: true, canonicalRoot: remoteWs, groupDir: remoteGroupDir, sig: `v:${remoteEvents.length}:${remoteDisbanded}`, exists: remoteEvents.length > 0 }),
+        stderr: '',
+      }
+    }
+    if (op === 'append_event') {
+      assert.equal(req.expected_group_key, remoteKey)
+      const evt = { v: 1, seq: remoteEvents.length + 1, id: `evt_r${remoteEvents.length + 1}`, ts: 2000 + remoteEvents.length, type: req.type, data: req.data }
+      remoteEvents.push(evt)
+      return { ok: true, stdout: JSON.stringify({ ok: true, idempotent: false, event: evt, remoteGroupKey: remoteKey }), stderr: '' }
+    }
+    if (op === 'resolve_decision') {
+      assert.equal(req.expected_group_key, remoteKey)
+      const evt = { v: 1, seq: remoteEvents.length + 1, id: `evt_rd${remoteEvents.length + 1}`, ts: 2100, type: 'decision.resolve', data: { decision_id: req.decision_id, choice: req.choice, by: req.by, note: req.note, gate_id: req.gate_id } }
+      remoteEvents.push(evt)
+      return { ok: true, stdout: JSON.stringify({ ok: true, idempotent: false, choice: req.choice, note: req.note || null, remoteGroupKey: remoteKey }), stderr: '' }
+    }
+    if (op === 'write_pointer') {
+      pointerWritten = req
+      return { ok: true, stdout: JSON.stringify({ ok: true, pointerPath: `${remoteWs}/${POINTER_FILENAME}` }), stderr: '' }
+    }
+    if (op === 'disband') {
+      assert.equal(req.expected_group_key, remoteKey)
+      remoteDisbanded = true
+      if (req.clear_state) remoteEvents.length = 0
+      else remoteEvents.push({ v: 1, seq: remoteEvents.length + 1, id: 'evt_disband', ts: 2500, type: 'group.disband', data: req.data })
+      return { ok: true, stdout: JSON.stringify({ ok: true, cleared: Boolean(req.clear_state), remoteGroupKey: remoteKey }), stderr: '' }
+    }
+    return { ok: false, stdout: '', stderr: `unknown op ${String(op)}` }
+  })
+
+  // Force resync with test runners installed.
+  await mounted.emit('workspace.changed', { context: workspaceContext('ws_remote') })
+  const state = await mounted.request('group.getState', {})
+  assert.equal(state.group_id, 'ssh-g1')
+  assert.equal(state.workspaceError, null)
+  assert.ok(sshTargetsUsed.every((t) => t === 'ubuntu-alias'))
+
+  // Custom editor lookup by remote groupDir works without touching local fs.
+  const editorState = await mounted.request('group.getState', { groupDir: remoteGroupDir })
+  assert.equal(editorState.group_id, 'ssh-g1')
+
+  // agent.launch.before injects remote groupDir and group_id (fast path).
+  const launch = await mounted.hooks.fire('agent.launch.before', {
+    workspaceId: 'ws_remote', workspaceKind: 'worktree', agent: 'codex', command: 'codex', env: {},
+  })
+  assert.equal(launch.kind, 'continue')
+  if (launch.kind === 'continue') {
+    assert.equal(launch.event.env.DEV_ORCHESTRATION_GROUP_DIR, remoteGroupDir)
+    assert.equal(launch.event.env.DEV_ORCHESTRATION_GROUP_ID, 'ssh-g1')
+  }
+
+  // Send message routes via --environment myUbuntu-1 and persists receipt remotely.
+  const sent = await mounted.request('group.sendMessage', { text: '@林深 看下远端构建' }) as SendMessageOutput
+  assert.equal(sent.ok, true)
+  const sendCall = cliCalls.find((c) => c[0] === 'orchestration' && c[1] === 'send')
+  assert.ok(sendCall)
+  assert.equal(sendCall![sendCall!.indexOf('--environment') + 1], 'myUbuntu-1')
+
+  // Resolve decision syncs gate with --environment myUbuntu-1.
+  const resolved = await mounted.request('group.resolveDecision', { decisionId: 'dec_r1', choice: '立即部署' }) as ResolveDecisionOutput
+  assert.equal(resolved.gateSynced, true)
+  const gateCall = cliCalls.find((c) => c[0] === 'orchestration' && c[1] === 'gate-resolve')
+  assert.ok(gateCall)
+  assert.equal(gateCall![gateCall!.indexOf('--environment') + 1], 'myUbuntu-1')
+
+  // Wide tab pointer writes remotely and opens editor.
+  const opened = await mounted.request('group.openMainTab', {})
+  assert.equal(opened.opened, true)
+  assert.equal((pointerWritten as Record<string, unknown> | null)?.workspace_root, remoteWs)
+  assert.equal((pointerWritten as Record<string, unknown> | null)?.group_dir, remoteGroupDir)
+
+  // Disband clears remote and local cache and hints --environment myUbuntu-1.
+  const disbanded = await mounted.request('group.disband', { clearState: true, confirmed: true }) as DisbandOutput
+  assert.equal(disbanded.cleared, true)
+  assert.equal(remoteEvents.length, 0)
+
+  // SSH target validation & sshHostMap parser reject unsafe option-like targets.
+  assert.equal(isValidSshTarget('-oProxyCommand=evil'), false)
+  assert.equal(isValidSshTarget('user@my-host.local'), true)
+  const parsedMap = parseSshHostMap('{"myUbuntu-1":"my-alias","bad":123}')
+  assert.deepEqual(parsedMap, { 'myUbuntu-1': { ssh: 'my-alias' } })
+  const badRes = resolveRemoteTarget('ssh:id', [{ kind: 'ssh', id: 'id', name: '-bad-host' }], {})
+  assert.equal(badRes.target, null)
+})
+
+test('remote paired environment worktree resolves when workspace.list omits remote rows or uses multi-segment IDs', async () => {
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-worker-paired-env-'))
+  const localWs = path.join(tempRoot, 'local-repo')
+  const stateRoot = path.join(tempRoot, 'state')
+  fs.mkdirSync(localWs)
+  const remoteWs = '/home/zhao/开发/营销agent'
+  const remoteWtId = `4b31cd4d::${remoteWs}`
+  const remoteGroupDir = '/home/zhao/.local/state/dev-orchestration/groups/deadbeef1234'
+  const initEvt = {
+    v: 1, seq: 1, id: 'evt_p1', ts: 1000, type: 'group.init',
+    data: { group_id: 'mkt-1', title: '营销agent', workspace_root: remoteWs, lang: 'zh', risk: 'standard' },
+  }
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: `runtime:env-1::${remoteWtId}`, branch: 'main', displayName: 'main', terminals: [] },
+      // Simulate Orca workspace.list returning only local rows (missing the paired runtime's worktrees).
+      'workspace.list': {
+        workspaces: [
+          workspaceRow('local_1', localWs),
+          workspaceRow('local_2', path.join(tempRoot, 'other')),
+        ],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+      'terminal.list': { terminals: [], truncated: false },
+      'statusBar.update': { ok: true },
+    },
+    settings: { stateRoot },
+  })
+  const mounted = await mountWorker(main, { host })
+  worker = mounted
+  main.setTestCliRunner(async (args) => {
+    if (args[0] === 'host' && args[1] === 'list') {
+      return {
+        ok: true, status: 'ok', stderr: '',
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            hosts: [
+              { kind: 'local', id: 'local', name: 'this machine' },
+              { kind: 'environment', id: 'env-1', name: 'myUbuntu-1', platform: 'linux' },
+            ],
+          },
+        }),
+      }
+    }
+    if (args[0] === 'worktree' && args[1] === 'list' && args.includes('myUbuntu-1')) {
+      return {
+        ok: true, status: 'ok', stderr: '',
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worktrees: [
+              { id: remoteWtId, instanceId: 'inst-1', identity: { key: 'wt2:local:inst-1' }, path: remoteWs, branch: 'refs/heads/main', displayName: 'main' },
+            ],
+          },
+        }),
+      }
+    }
+    return { ok: false, status: 'failed', stdout: '', stderr: 'unexpected' }
+  })
+  main.setTestSshRunner(async (target, _cmd, stdinJson) => {
+    assert.equal(target, 'myUbuntu-1')
+    const req = JSON.parse(stdinJson) as Record<string, unknown>
+    if (req.op === 'resolve_and_sync') {
+      return {
+        ok: true, stderr: '',
+        stdout: JSON.stringify({
+          ok: true, canonicalRoot: remoteWs, groupDir: remoteGroupDir, sig: 's1', exists: true, changed: true,
+          eventsContent: `${JSON.stringify(initEvt)}\n`, avatarNames: [], remoteGroupKey: `${remoteGroupDir}::mkt-1::evt_p1`,
+          groupId: 'mkt-1', initEventId: 'evt_p1',
+        }),
+      }
+    }
+    return { ok: true, stderr: '', stdout: JSON.stringify({ ok: true, canonicalRoot: remoteWs, groupDir: remoteGroupDir, sig: 's1', exists: true }) }
+  })
+
+  await mounted.emit('workspace.changed', {
+    context: { workspaceId: `runtime:env-1::${remoteWtId}`, branch: 'main', displayName: 'main', terminals: [] },
+  })
+  const state = await mounted.request('group.getState', {})
+  assert.equal(state.workspaceError, null)
+  assert.equal(state.group_id, 'mkt-1')
+  assert.equal(state.title, '营销agent')
+
+  // Sibling worktree of the same remote repo hits warm cache immediately with zero extra SSH calls within cooldown.
+  let sshCallsAfterWarm = 0
+  main.setTestSshRunner(async () => {
+    sshCallsAfterWarm++
+    return { ok: true, stderr: '', stdout: JSON.stringify({ ok: true, canonicalRoot: remoteWs, groupDir: remoteGroupDir, sig: 's1', exists: true, changed: false, avatarNames: [] }) }
+  })
+  await mounted.emit('workspace.changed', {
+    context: { workspaceId: `4b31cd4d::/home/zhao/orca/workspaces/营销agent/wt-visual`, branch: 'wt-visual', displayName: 'wt-visual', terminals: [] },
+  })
+  const siblingState = await mounted.request('group.getState', {})
+  assert.equal(siblingState.group_id, 'mkt-1')
+  assert.equal(sshCallsAfterWarm, 0)
 })
 
 test('a slow workspace.list from an older focus cannot publish over a newer focus', async () => {

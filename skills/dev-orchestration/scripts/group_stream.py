@@ -37,7 +37,13 @@ RISK_ALIASES = {
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 MEMBER_REF_RE = re.compile(r"(@?)\{([A-Za-z0-9_-]+)\}")
-EMAIL_RE = re.compile(r"[^\s@，,。:：、；;！？!（）()\[\]【】《》]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+EMAIL_RE = re.compile(
+    r"[^\s@，,。:：、；;！？!（）()\[\]【】《》]+@[^\s@，,。:：、；;！？!（）()\[\]【】《》]+\.[^\s@，,。:：、；;！？!（）()\[\]【】《》]+"
+)
+MEMBER_FIELDS = (
+    "name", "agent", "model", "effort", "worktree",
+    "dispatch_id", "session_id", "terminal_id", "status", "tag", "avatar",
+)
 
 
 def normalize_role(raw):
@@ -75,13 +81,8 @@ def canonical_workspace_root(cwd=None):
         )
         if proc.returncode == 0 and proc.stdout.strip():
             common = Path(proc.stdout.strip())
-            if not common.is_absolute():
-                common = (base / common).resolve()
-            else:
-                common = common.resolve()
-            if common.name == ".git":
-                return common.parent
-            return common
+            common = common.resolve() if common.is_absolute() else (base / common).resolve()
+            return common.parent if common.name == ".git" else common
     except (OSError, subprocess.SubprocessError):
         pass
     return base
@@ -222,12 +223,9 @@ def ensure_member_avatar(group_dir, group_id, member, *, lang="zh", avoid_names=
     return chosen[:3], av_rec["file"]
 
 
-def read_events(group_dir, since=0):
-    """Read events from events.jsonl (optionally filtering seq > since)."""
-    path = Path(group_dir) / EVENTS_FILENAME
+def _iter_event_records(path):
     if not path.is_file():
-        return []
-    events = []
+        return
     with path.open("r", encoding="utf-8") as fh:
         for line in fh:
             stripped = line.strip()
@@ -237,8 +235,19 @@ def read_events(group_dir, since=0):
                 evt = json.loads(stripped)
             except json.JSONDecodeError:
                 continue
-            if isinstance(evt, dict) and int(evt.get("seq") or 0) > since:
+            if isinstance(evt, dict):
+                yield evt
+
+
+def read_events(group_dir, since=0):
+    """Read events from events.jsonl (optionally filtering seq > since)."""
+    events = []
+    for evt in _iter_event_records(Path(group_dir) / EVENTS_FILENAME):
+        try:
+            if int(evt.get("seq") or 0) > since:
                 events.append(evt)
+        except (ValueError, TypeError):
+            continue
     return events
 
 
@@ -249,19 +258,13 @@ def append_event(group_dir, event_type, data, *, event_id=None, ts=None):
     path = gdir / EVENTS_FILENAME
     with exclusive_lock(gdir):
         last_seq = 0
-        if path.is_file():
-            with path.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    try:
-                        parsed = json.loads(stripped)
-                        seq = int(parsed.get("seq") or 0)
-                        if seq > last_seq:
-                            last_seq = seq
-                    except (ValueError, TypeError):
-                        continue
+        for parsed in _iter_event_records(path):
+            try:
+                seq = int(parsed.get("seq") or 0)
+            except (ValueError, TypeError):
+                continue
+            if seq > last_seq:
+                last_seq = seq
         evt = {
             "v": SCHEMA_VERSION,
             "seq": last_seq + 1,
@@ -348,35 +351,19 @@ def reduce_events(events, *, group_dir=None):
             mid = str(data.get("id") or "").strip()
             if not mid:
                 continue
-            existing = members_map.get(mid)
-            if existing is None:
-                entry = {
-                    "id": mid,
-                    "role": normalize_role(data.get("role")),
-                    "name": str(data.get("name") or "").strip(),
-                    "agent": str(data.get("agent") or "").strip(),
-                    "model": str(data.get("model") or "").strip(),
-                    "effort": str(data.get("effort") or "").strip(),
-                    "worktree": str(data.get("worktree") or "").strip(),
-                    "dispatch_id": str(data.get("dispatch_id") or "").strip(),
-                    "session_id": str(data.get("session_id") or "").strip(),
-                    "terminal_id": str(data.get("terminal_id") or "").strip(),
-                    "status": str(data.get("status") or "").strip(),
-                    "tag": str(data.get("tag") or "").strip(),
-                    "avatar": str(data.get("avatar") or "").strip(),
-                }
-                members_map[mid] = entry
+            cur = members_map.get(mid)
+            if cur is None:
+                cur = {"id": mid, "role": normalize_role(data.get("role")), **{k: "" for k in MEMBER_FIELDS}}
+                members_map[mid] = cur
                 member_order.append(mid)
-            else:
-                if data.get("role"):
-                    existing["role"] = normalize_role(data.get("role"))
-                for key in ("name", "agent", "model", "effort", "worktree", "dispatch_id", "session_id", "terminal_id", "status", "tag", "avatar"):
-                    if key in data and data[key] is not None:
-                        existing[key] = str(data[key]).strip()
-            cur = members_map[mid]
-            if cur["dispatch_id"] and cur["dispatch_id"] not in dispatches_seen:
+            elif data.get("role"):
+                cur["role"] = normalize_role(data.get("role"))
+            for key in MEMBER_FIELDS:
+                if key in data and data[key] is not None:
+                    cur[key] = str(data[key]).strip()
+            if cur["dispatch_id"]:
                 dispatches_seen.add(cur["dispatch_id"])
-            if cur["worktree"] and cur["worktree"] not in ("main", "current", ".") and cur["worktree"] not in worktrees_seen:
+            if cur["worktree"] and cur["worktree"] not in ("main", "current", "."):
                 worktrees_seen.add(cur["worktree"])
 
         elif etype == "system.notice":
@@ -485,8 +472,50 @@ def load_state(group_dir):
     return reduce_events(read_events(group_dir), group_dir=group_dir)
 
 
+def _git_info_exclude_paths(root):
+    git_path = root / ".git"
+    if not git_path.exists():
+        return []
+    if git_path.is_dir():
+        return [git_path / "info" / "exclude"]
+    if git_path.is_file():
+        try:
+            content = git_path.read_text(encoding="utf-8")
+            m = re.search(r"^gitdir:\s*(.+?)\s*$", content, re.MULTILINE)
+            if m:
+                raw_dir = Path(m.group(1))
+                git_dir = raw_dir if raw_dir.is_absolute() else (root / raw_dir).resolve()
+                paths = [git_dir / "info" / "exclude"]
+                commondir_file = git_dir / "commondir"
+                if commondir_file.is_file():
+                    cd = commondir_file.read_text(encoding="utf-8").strip()
+                    if cd:
+                        common_dir = Path(cd) if Path(cd).is_absolute() else (git_dir / cd).resolve()
+                        common_exclude = common_dir / "info" / "exclude"
+                        if common_exclude != paths[0]:
+                            paths.append(common_exclude)
+                return paths
+        except OSError:
+            pass
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--git-path", "info/exclude"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        out = proc.stdout.strip()
+        if proc.returncode == 0 and out:
+            p = Path(out)
+            return [p if p.is_absolute() else (root / p).resolve()]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return []
+
+
 def write_workspace_pointer(workspace_root, group_dir, group_id, title):
-    """Write an immutable read-only Custom Editor trigger pointer and add it to .git/info/exclude."""
+    """Write an immutable read-only Custom Editor trigger pointer and add it to git info/exclude."""
     root = Path(workspace_root).resolve()
     pointer_path = root / POINTER_FILENAME
     payload = {
@@ -498,14 +527,11 @@ def write_workspace_pointer(workspace_root, group_dir, group_id, title):
     }
     pointer_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Exclude the pointer from git status so tasks.py revision stays 100% clean.
-    git_dir = root / ".git"
-    if git_dir.is_dir():
-        exclude = git_dir / "info" / "exclude"
+    # Exclude the pointer from git status (both regular repos and worktree .git files) so tasks.py revision stays clean.
+    for exclude in _git_info_exclude_paths(root):
         exclude.parent.mkdir(parents=True, exist_ok=True)
         existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
-        lines = existing.splitlines()
-        if POINTER_FILENAME not in lines:
+        if POINTER_FILENAME not in existing.splitlines():
             sep = "" if (not existing or existing.endswith("\n")) else "\n"
             exclude.write_text(existing + sep + POINTER_FILENAME + "\n", encoding="utf-8")
     return pointer_path

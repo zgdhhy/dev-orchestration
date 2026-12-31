@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -45,7 +46,7 @@ test('event stream append, replay, @mentions, email safety, and standalone expor
     assert.equal(state1.members.length, 3)
     assert.deepEqual(state1.dispatches, ['ctx_112233'])
     assert.deepEqual(state1.worktrees, ['wt-auth'])
-    assert.ok(state1.groupKey && state1.groupKey.startsWith(path.resolve(groupDir)))
+    assert.ok(state1.groupKey && state1.groupKey.startsWith(fs.realpathSync(groupDir)))
     assert.equal(state1.groupKey!.split('::')[1], 'auth-test')
     assert.equal(state1.viewRevision, state1.last_seq)
 
@@ -203,16 +204,30 @@ test('concurrent appends stay serialized with unique increasing seq', async () =
 test('fail-closed: append rejects when another process holds the group lock', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-store-lock-'))
   let holder: ChildProcess | null = null
+  let lockFd: number | null = null
+  let lockPath: string | null = null
   try {
     const groupDir = path.join(tmp, 'group')
     await appendEvent(groupDir, 'group.init', { group_id: 'lock-1', title: 'Lock', risk: 'low' })
-    holder = spawn('/usr/bin/flock', [groupDir, '-c', 'sleep 10'], { stdio: 'ignore' })
-    await new Promise((r) => setTimeout(r, 250))
+    if (process.platform !== 'win32' && fs.existsSync('/usr/bin/flock')) {
+      holder = spawn('/usr/bin/flock', [groupDir, '-c', 'sleep 10'], { stdio: 'ignore' })
+      await new Promise((r) => setTimeout(r, 250))
+    } else {
+      const digest = crypto.createHash('sha1').update(fs.realpathSync(groupDir)).digest('hex').slice(0, 16)
+      lockPath = path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
+      lockFd = fs.openSync(lockPath, 'wx', 0o600)
+    }
     const started = Date.now()
     await assert.rejects(appendEvent(groupDir, 'msg.post', { from: 'w1', text: 'blocked' }), /lock/i)
-    assert.ok(Date.now() - started >= 2500, 'should have waited for the flock timeout before failing closed')
+    assert.ok(Date.now() - started >= 2500, 'should have waited for the lock timeout before failing closed')
   } finally {
     if (holder) holder.kill('SIGKILL')
+    if (lockFd !== null) {
+      try { fs.closeSync(lockFd) } catch { /* ignore */ }
+    }
+    if (lockPath) {
+      try { fs.unlinkSync(lockPath) } catch { /* ignore */ }
+    }
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
@@ -307,8 +322,13 @@ test('pointer operations and avatar reads refuse symlinks, and clear preflights 
     fs.unlinkSync(avatar)
     fs.writeFileSync(avatar, Buffer.alloc(256 * 1024 + 1))
     assert.equal(loadState(groupDir).members[0].avatarDataUri, undefined)
-    fs.writeFileSync(avatar, '<svg/>')
-    assert.match(loadState(groupDir).members[0].avatarDataUri!, /^data:image\/svg\+xml;base64,/)
+    fs.writeFileSync(avatar, '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>')
+    const loadedWithAvatar = loadState(groupDir)
+    assert.match(loadedWithAvatar.members[0].avatarDataUri!, /^data:image\/svg\+xml;base64,/)
+    const exportedHtml = exportStandaloneHtml(loadedWithAvatar)
+    assert.ok(exportedHtml.includes('<symbol id="av-worker" viewBox="0 0 16 16">'))
+    assert.ok(exportedHtml.includes('<svg class="av-img-sm"><use href="#av-worker"/></svg>'))
+    assert.equal(exportedHtml.includes('src="av-worker"'), false)
 
     fs.unlinkSync(stream)
     fs.symlinkSync(target, stream)

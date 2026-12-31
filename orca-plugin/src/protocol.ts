@@ -100,6 +100,10 @@ export interface GroupStateSnapshot {
   lastReadSeq: number
   /** Explicit diagnostic when the focused workspace is remote/unresolvable. */
   workspaceError?: string | null
+  /** Focused Orca workspaceId that produced this snapshot (for race-free frontend caching). */
+  workspaceId?: string | null
+  /** True while the worker is resolving/syncing a newly focused remote workspace. */
+  syncing?: boolean
   /** True when `messages` was trimmed to the tail (see `earliestLoadedSeq`). */
   hasMoreMessages: boolean
   /** The earliest `seq` still present in `messages` after trimming, or null when nothing was trimmed. */
@@ -201,7 +205,7 @@ export interface DisbandOutput {
 
 declare module 'orca' {
   interface PluginRequests {
-    'group.getState': { input: { groupDir?: string; includeAvatars?: boolean; limit?: number; beforeSeq?: number } | undefined; output: GroupStateSnapshot }
+    'group.getState': { input: { groupDir?: string; includeAvatars?: boolean; limit?: number; beforeSeq?: number; forceRefresh?: boolean } | undefined; output: GroupStateSnapshot }
     'group.sendMessage': { input: { text: string; replyTo?: string; groupDir?: string; expectedGroupKey?: string; clientMessageId?: string }; output: SendMessageOutput }
     'group.resolveDecision': { input: { decisionId: string; choice: string; note?: string; groupDir?: string; expectedGroupKey?: string }; output: ResolveDecisionOutput }
     'group.export': { input: ExportArchiveInput; output: ExportArchiveOutput }

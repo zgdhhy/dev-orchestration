@@ -14,8 +14,6 @@ import * as readline from 'node:readline'
 const SCHEMA_VERSION = 1
 const EVENTS_FILENAME = 'events.jsonl'
 const MEMBER_REF_RE = /(@?)\{([A-Za-z0-9_-]+)\}/g
-// Internationalized email (CJK domains included): 张三@内部.公司
-const EMAIL_RE = /[^\s@，,。:：、；;！？!（）()\[\]【】《》]+@[^\s@，,。:：、；;！？!（）()\[\]【】《》]+\.[^\s@，,。:：、；;！？!（）()\[\]【】《》]+/g
 const FLOCK_BIN = '/usr/bin/flock'
 const LOCK_TIMEOUT_MS = 3000
 
@@ -145,7 +143,7 @@ function withFlock(groupDir, fn) {
 }
 
 async function withLockfile(groupDir, fn) {
-  const digest = crypto.createHash('sha1').update(path.resolve(groupDir)).digest('hex').slice(0, 16)
+  const digest = crypto.createHash('sha1').update(safeRealpath(groupDir)).digest('hex').slice(0, 16)
   const lockPath = path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
   const deadline = Date.now() + LOCK_TIMEOUT_MS
   for (;;) {
@@ -357,6 +355,13 @@ const TOOLS = [
   },
 ]
 
+function resolveMember(explicit, members, argName, fallback) {
+  const id = explicit || process.env.DEV_ORCHESTRATION_GROUP_MEMBER || process.env.ORCA_GROUP_MEMBER || fallback
+  if (!id) throw new Error(`Specify ${argName} or set DEV_ORCHESTRATION_GROUP_MEMBER`)
+  if (id !== fallback && !members.has(id)) throw new Error(`Unknown member id '${id}'`)
+  return id
+}
+
 async function handleToolCall(name, args = {}) {
   const groupDir = resolveGroupDir(args.group_dir)
   const { groupId, initEventId, active, disbanded, members } = loadGroup(groupDir)
@@ -372,9 +377,7 @@ async function handleToolCall(name, args = {}) {
   const expectedGroup = { groupId, initEventId, envId: process.env.DEV_ORCHESTRATION_GROUP_ID || null }
 
   if (name === 'group_status') {
-    const member = args.member || process.env.DEV_ORCHESTRATION_GROUP_MEMBER || process.env.ORCA_GROUP_MEMBER
-    if (!member) throw new Error('Specify member or set DEV_ORCHESTRATION_GROUP_MEMBER')
-    if (!members.has(member)) throw new Error(`Unknown member id '${member}'`)
+    const member = resolveMember(args.member, members, 'member')
     const status = String(args.status || '')
     const evt = await appendEvent(groupDir, 'member.upsert', { id: member, status }, expectedGroup)
     return { ok: true, seq: evt.seq, member, status }
@@ -389,8 +392,7 @@ async function handleToolCall(name, args = {}) {
       ? [...new Set(args.options.map(String).map((s) => s.trim()).filter(Boolean))]
       : []
     if (options.length === 0) throw new Error('Decision must have at least one non-empty option')
-    const from = args.from || process.env.DEV_ORCHESTRATION_GROUP_MEMBER || process.env.ORCA_GROUP_MEMBER || 'owner'
-    if (from !== 'owner' && !members.has(from)) throw new Error(`Unknown member id '${from}'`)
+    const from = resolveMember(args.from, members, 'from', 'owner')
     const decisionId = `dec_${crypto.randomBytes(4).toString('hex')}`
     const { text } = expandAndExtractMentions(rawText, members)
     const evt = await appendEvent(groupDir, 'decision.open', {
@@ -405,9 +407,7 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === 'group_post') {
-    const from = args.from || process.env.DEV_ORCHESTRATION_GROUP_MEMBER || process.env.ORCA_GROUP_MEMBER
-    if (!from) throw new Error('Specify from or set DEV_ORCHESTRATION_GROUP_MEMBER')
-    if (!members.has(from)) throw new Error(`Unknown member id '${from}'`)
+    const from = resolveMember(args.from, members, 'from')
     const rawText = String(args.text || '').trim()
     if (!rawText) throw new Error('Message text cannot be empty')
     const { text, mentions } = expandAndExtractMentions(rawText, members)

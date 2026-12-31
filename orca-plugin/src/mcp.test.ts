@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -88,6 +89,22 @@ test('mcp-server.mjs exposes group tools and appends atomically to shared events
 test('MCP writes reject deleted and replaced streams and corrupt JSON tails under flock', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-mcp-races-'))
   const methods = ['group_post', 'group_status', 'group_decision']
+  const useFlockProc = process.platform !== 'win32' && fs.existsSync('/usr/bin/flock') && fs.existsSync('/proc')
+  const applyMutation = (mutation: string, stream: string, original: string): string | null => {
+    if (mutation === 'delete') {
+      fs.unlinkSync(stream)
+      return null
+    }
+    let next = original
+    if (mutation === 'replace') next = original.replace('"group_id":"original"', '"group_id":"new"')
+    if (mutation === 'same-id') next = original.replace('"old_init"', '"new_init"')
+    if (mutation === 'corrupt') next = original + '{"bad":\n  \n'
+    if (mutation === 'disband') {
+      next = original + JSON.stringify({ v: 1, seq: 3, ts: 1, id: 'closed', type: 'group.disband', data: {} }) + '\n'
+    }
+    fs.writeFileSync(stream, next)
+    return next
+  }
   try {
     for (const mutation of ['delete', 'replace', 'same-id', 'corrupt', 'disband']) {
       await Promise.all(methods.map(async (method) => {
@@ -97,43 +114,97 @@ test('MCP writes reject deleted and replaced streams and corrupt JSON tails unde
         await appendEvent(dir, 'member.upsert', { id: 'w1' })
         const original = fs.readFileSync(stream, 'utf8')
         let expected: string | null = original
-        const holder = spawn('/usr/bin/flock', ['-x', dir, '-c', 'echo ready; cat'], { stdio: ['pipe', 'pipe', 'ignore'] })
-        try {
-          await once(holder.stdout, 'data')
-          const request = JSON.stringify({
-            jsonrpc: '2.0', id: 1, method: 'tools/call',
-            params: { name: method, arguments: { title: 'Decision', text: 'Test', options: ['yes'], status: 'busy' } },
-          })
-          const responses = await runMcpRaw([request], {
-            DEV_ORCHESTRATION_GROUP_DIR: dir,
-            DEV_ORCHESTRATION_GROUP_ID: mutation === 'replace' ? '' : 'original',
-            DEV_ORCHESTRATION_GROUP_MEMBER: 'w1',
-          }, async (pid) => {
-            const deadline = Date.now() + 2000
-            while (!fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim()) {
-              assert.ok(Date.now() < deadline, 'MCP did not request the stream lock')
-              await delay(10)
-            }
-            if (mutation === 'delete') {
-              fs.unlinkSync(stream)
-              expected = null
-            } else {
-              if (mutation === 'replace') expected = original.replace('"group_id":"original"', '"group_id":"new"')
-              if (mutation === 'same-id') expected = original.replace('"old_init"', '"new_init"')
-              if (mutation === 'corrupt') expected = original + '{"bad":\n  \n'
-              if (mutation === 'disband') {
-                expected = original + JSON.stringify({ v: 1, seq: 3, ts: 1, id: 'closed', type: 'group.disband', data: {} }) + '\n'
-              }
-              fs.writeFileSync(stream, expected!)
-            }
-            holder.stdin.end()
-          })
-          assert.equal((responses[0]?.result as { isError?: boolean })?.isError, true, `${method} accepted ${mutation}`)
-          assert.match(JSON.stringify(responses[0]), /existing regular|identity changed|invalid or truncated JSON|disbanded/)
-          assert.equal(fs.existsSync(stream) ? fs.readFileSync(stream, 'utf8') : null, expected)
-        } finally {
-          holder.stdin.end()
+        const request = JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: method, arguments: { title: 'Decision', text: 'Test', options: ['yes'], status: 'busy' } },
+        })
+        const env = {
+          DEV_ORCHESTRATION_GROUP_DIR: dir,
+          DEV_ORCHESTRATION_GROUP_ID: mutation === 'replace' ? '' : 'original',
+          DEV_ORCHESTRATION_GROUP_MEMBER: 'w1',
         }
+        let toolResp: Record<string, unknown> | undefined
+        if (useFlockProc) {
+          const holder = spawn('/usr/bin/flock', ['-x', dir, '-c', 'echo ready; cat'], { stdio: ['pipe', 'pipe', 'ignore'] })
+          try {
+            await once(holder.stdout, 'data')
+            const responses = await runMcpRaw([request], env, async (pid) => {
+              const deadline = Date.now() + 2000
+              while (!fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim()) {
+                assert.ok(Date.now() < deadline, 'MCP did not request the stream lock')
+                await delay(10)
+              }
+              expected = applyMutation(mutation, stream, original)
+              holder.stdin.end()
+            })
+            toolResp = responses[0]
+          } finally {
+            holder.stdin.end()
+          }
+        } else {
+          // Lockfile fallback (e.g. macOS without /usr/bin/flock or /proc): hold the wx lockfile,
+          // warm up the MCP child with a ping, send the write request so loadGroup runs before
+          // lock acquisition, mutate the stream while locked, then release the lockfile.
+          const digest = crypto.createHash('sha1').update(fs.realpathSync(dir)).digest('hex').slice(0, 16)
+          const lockPath = path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
+          let lockFd: number | null = fs.openSync(lockPath, 'wx', 0o600)
+          const releaseLock = (): void => {
+            if (lockFd !== null) {
+              try { fs.closeSync(lockFd) } catch { /* ignore */ }
+              lockFd = null
+            }
+            try { fs.unlinkSync(lockPath) } catch { /* ignore */ }
+          }
+          try {
+            const responses = await new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+              const child = spawn(process.execPath, [MCP_SERVER], {
+                env: { ...process.env, ...env },
+                stdio: ['pipe', 'pipe', 'pipe'],
+              })
+              const resps: Array<Record<string, unknown>> = []
+              let buf = ''
+              let stderr = ''
+              let pinged = false
+              child.stdout.setEncoding('utf8')
+              child.stdout.on('data', (chunk: string) => {
+                buf += chunk
+                let idx = buf.indexOf('\n')
+                while (idx >= 0) {
+                  const line = buf.slice(0, idx).trim()
+                  buf = buf.slice(idx + 1)
+                  if (line) {
+                    const parsed = JSON.parse(line) as Record<string, unknown>
+                    resps.push(parsed)
+                    if (!pinged && parsed.id === 0) {
+                      pinged = true
+                      child.stdin.write(`${request}\n`)
+                      child.stdin.end()
+                      void delay(100).then(() => {
+                        expected = applyMutation(mutation, stream, original)
+                        releaseLock()
+                      }).catch(reject)
+                    }
+                  }
+                  idx = buf.indexOf('\n')
+                }
+              })
+              child.stderr.setEncoding('utf8')
+              child.stderr.on('data', (c: string) => { stderr += c })
+              child.on('error', reject)
+              child.on('close', (code) => {
+                if (code !== 0) reject(new Error(`mcp-server exited ${code}: ${stderr}`))
+                else resolve(resps)
+              })
+              child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'ping', params: {} })}\n`)
+            })
+            toolResp = responses.find((r) => r.id === 1)
+          } finally {
+            releaseLock()
+          }
+        }
+        assert.equal((toolResp?.result as { isError?: boolean })?.isError, true, `${method} accepted ${mutation}`)
+        assert.match(JSON.stringify(toolResp), /existing regular|identity changed|invalid or truncated JSON|disbanded/)
+        assert.equal(fs.existsSync(stream) ? fs.readFileSync(stream, 'utf8') : null, expected)
       }))
     }
   } finally {

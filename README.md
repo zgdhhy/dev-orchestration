@@ -117,14 +117,14 @@ orca plugin check ./orca-plugin --json
 |---|---|
 | [GLOSSARY.md](GLOSSARY.md) | 领域术语表（角色边界、交付风险、项目群、点名直达与解散群聊） |
 | [docs/adr/](docs/adr/) | 架构决策记录（[ADR-0003](docs/adr/0003-orca-plugin-interactive-group-chat.md)：原生 Orca 插件项目群与外置共享事件流） |
-| [orca-plugin/](orca-plugin/) | Orca 原生 `trusted-worker` 插件（右侧边栏 Panel、宽屏 Custom Editor、Status Bar、编排优先 `@` 路由、决策卡片、MCP 桥接与单元测试） |
+| [orca-plugin/](orca-plugin/) | Orca 原生 `trusted-worker` 插件：模块化 `worker*` / `remote*`（SSH 远端桥接与多级缓存）/ `store/` / `ui/`（Panel + Custom Editor + Status Bar、Agent 图标与模型展示、`@` 点名直达、决策卡、MCP 桥接与单测） |
 | [trigger.md](trigger.md) | 客户端全局显式触发与防递归规则 |
 | [INSTALL.md](INSTALL.md) | 安装、客户端链接、插件安装授权、更新与白名单语义 |
 | [skills/dev-orchestration/SKILL.md](skills/dev-orchestration/SKILL.md) | 主控契约：四角色软护栏、选模策略与风险分级审查 |
 | [skills/dev-orchestration/workflow.md](skills/dev-orchestration/workflow.md) | 操作手册：派发、Worktree 隔离合入、`send` 返修、确定性审计门禁与精准清场 |
 | [skills/dev-orchestration/group-chat.md](skills/dev-orchestration/group-chat.md) | 项目群协议规范（外置 `events.jsonl`、四节点发言、MCP/CLI 双通道与导出解散） |
 | [skills/dev-orchestration/assets/](skills/dev-orchestration/assets/) | 离线开源资产：Lorelei (CC0) + React Nice Avatar (MIT) 双引擎部件包（58 KB）与官方 Agent Logo |
-| [skills/dev-orchestration/scripts/group_stream.py](skills/dev-orchestration/scripts/group_stream.py) · [group_chat.py](skills/dev-orchestration/scripts/group_chat.py) | 外置共享事件流原子追加协议（跨平台锁、保留 `@` 提及、幂等决策）与自包含 HTML/Markdown 归档导出器 |
+| [skills/dev-orchestration/scripts/group_stream.py](skills/dev-orchestration/scripts/group_stream.py) · [group_chat.py](skills/dev-orchestration/scripts/group_chat.py) · [group_export.py](skills/dev-orchestration/scripts/group_export.py) | 外置共享事件流原子追加协议（跨平台锁、保留 `@` 提及、幂等决策）、CLI 入口与自包含 HTML/Markdown 归档导出器 |
 | [skills/dev-orchestration/scripts/filelock.py](skills/dev-orchestration/scripts/filelock.py) | 跨平台排他文件/目录锁（POSIX `fcntl` + Windows `msvcrt`） |
 | [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（`mix` / `lorelei` / `nice` 与 `--skip-existing`） |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |

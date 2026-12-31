@@ -118,6 +118,14 @@
         "description": "Optional override for the out-of-tree group state root (defaults to ~/.local/state/dev-orchestration).",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "sshHostMap",
+        "title": "Remote SSH host mapping (JSON)",
+        "description": "Optional JSON map overriding SSH alias, Orca --environment, or remote stateRoot by hostId or host name (e.g. {\"myUbuntu-1\":{\"ssh\":\"ubuntu-dev\",\"environment\":\"myUbuntu-1\"}}).",
+        "type": "string",
+        "multiline": true,
+        "default": ""
       }
     ],
     "mcpServers": [

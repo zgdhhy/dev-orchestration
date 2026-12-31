@@ -6,7 +6,6 @@ import type {
   GateSyncStatus,
   GroupMember,
   GroupStateSnapshot,
-  LivePresence,
 } from './protocol'
 import { appendEvent } from './store'
 
@@ -77,9 +76,12 @@ export interface RouteOptions {
   msgId: string
   text: string
   mentions: string[]
-  presence: Record<string, LivePresence>
   autoCcCoordinator?: boolean
   expectedGroupKey?: string
+  /** Orca environment selector ('local' by default, or paired remote environment name/id). */
+  environment?: string
+  /** Optional custom event appender (used for SSH remote groups to persist receipts remotely). */
+  appendReceiptEvent?: (data: Record<string, unknown>) => Promise<{ id: string; seq: number; ts: number }>
   deps: RouterDeps
 }
 
@@ -102,7 +104,8 @@ async function deliverToMember(
   target: GroupMember,
   payloadText: string,
   workspaceRoot: string | null,
-  deps: RouterDeps
+  deps: RouterDeps,
+  environment = 'local'
 ): Promise<{ ok: boolean; mode: DeliveryReceipt['mode']; status: DeliveryReceipt['status']; detail: string }> {
   // Orchestration send only — never type into an agent's (possibly blocked/waiting) terminal.
   const addr = normalizeAddress(target.dispatch_id)
@@ -114,12 +117,13 @@ async function deliverToMember(
       detail: `@${target.name} 无有效编排地址，无法直达`,
     }
   }
+  const env = (environment || 'local').trim() || 'local'
   const res = await deps.runOrcaCli(
     [
       'orchestration',
       'send',
       '--environment',
-      'local',
+      env,
       '--to',
       addr,
       '--type',
@@ -130,7 +134,7 @@ async function deliverToMember(
       payloadText,
       '--json',
     ],
-    workspaceRoot || undefined
+    env === 'local' ? workspaceRoot || undefined : undefined
   )
   if (res.ok) {
     return {
@@ -149,7 +153,8 @@ async function deliverToMember(
 }
 
 export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryReceipt[]> {
-  const { groupDir, state, msgId, text, mentions, deps, expectedGroupKey } = opts
+  const { groupDir, state, msgId, text, mentions, deps, expectedGroupKey, appendReceiptEvent } = opts
+  const environment = (opts.environment || 'local').trim() || 'local'
   const byId = new Map(state.members.map((m) => [m.id, m]))
   const coordinator = findCoordinator(state.members)
   const isZh = state.lang !== 'en'
@@ -178,14 +183,17 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
 
   const receipts: DeliveryReceipt[] = []
   const pushReceipt = async (target: GroupMember, mode: DeliveryReceipt['mode'], status: DeliveryReceipt['status'], detail: string): Promise<void> => {
-    const { event } = await appendEvent(groupDir, 'delivery.receipt', {
+    const data = {
       msg_id: msgId,
       target_member_id: target.id,
       target_name: target.name,
       mode,
       status,
       detail,
-    }, { expectedGroupKey })
+    }
+    const event = appendReceiptEvent
+      ? await appendReceiptEvent(data)
+      : (await appendEvent(groupDir, 'delivery.receipt', data, { expectedGroupKey })).event
     receipts.push({
       id: event.id,
       seq: event.seq,
@@ -202,7 +210,7 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
     const failed: GroupMember[] = []
     for (const target of mentionedTargets) {
       const formatted = `[项目群消息 from 老板] ${text}`
-      const direct = await deliverToMember(target, formatted, state.workspace_root, deps)
+      const direct = await deliverToMember(target, formatted, state.workspace_root, deps, environment)
       if (direct.ok) {
         await pushReceipt(target, direct.mode, 'delivered', direct.detail)
       } else {
@@ -217,7 +225,7 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
       const ccText = failed.length > 0
         ? `[项目群转交 from 老板] ${failed.map((t) => `@${t.name}`).join(' ')} 不可直达，请主控跟进：${text}`
         : `[项目群抄送主控] 老板直接向 ${mentionedTargets.map((t) => `@${t.name}`).join(' ')} 发出指令：${text}`
-      const cc = await deliverToMember(coordinator, ccText, state.workspace_root, deps)
+      const cc = await deliverToMember(coordinator, ccText, state.workspace_root, deps, environment)
       coordinatorNotified = cc.ok
     }
 
@@ -242,7 +250,7 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
   // No explicit @mention: default to the Coordinator, or store-only when there is none.
   if (coordinator && reserveAddress(coordinator)) {
     const formatted = `[项目群消息 from 老板] ${text}`
-    const direct = await deliverToMember(coordinator, formatted, state.workspace_root, deps)
+    const direct = await deliverToMember(coordinator, formatted, state.workspace_root, deps, environment)
     if (direct.ok) {
       await pushReceipt(coordinator, direct.mode, 'delivered', direct.detail)
     } else {
@@ -259,22 +267,24 @@ export async function syncDecisionGate(
   choice: string,
   note: string | undefined,
   workspaceRoot: string | null,
-  deps: Pick<RouterDeps, 'runOrcaCli'>
+  deps: Pick<RouterDeps, 'runOrcaCli'>,
+  environment = 'local'
 ): Promise<GateSyncStatus> {
   if (!gateId) return 'none'
+  const env = (environment || 'local').trim() || 'local'
   const resolution = note && note.trim() ? `${choice} (${note.trim()})` : choice
   const args = [
     'orchestration',
     'gate-resolve',
     '--environment',
-    'local',
+    env,
     '--id',
     gateId,
     '--resolution',
     resolution,
     '--json',
   ]
-  const res = await deps.runOrcaCli(args, workspaceRoot || undefined)
+  const res = await deps.runOrcaCli(args, env === 'local' ? workspaceRoot || undefined : undefined)
   if (res.status === 'ok') return 'synced'
   if (res.status === 'unknown') return 'unknown'
   return 'failed'
