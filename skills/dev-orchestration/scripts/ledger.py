@@ -54,8 +54,9 @@ def normalize_record(raw):
     blocking = raw.get("p0_p1_count", 0)
     if isinstance(blocking, bool) or not isinstance(blocking, int) or blocking < 0:
         raise ValueError("p0_p1_count must be a non-negative integer")
+    raw_ts = raw.get("ts")
     record = {
-        "ts": int(raw.get("ts") if isinstance(raw.get("ts"), (int, float)) else time.time() * 1000),
+        "ts": int(raw_ts) if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) else int(time.time() * 1000),
         "task": raw["task"].strip(),
         "role": raw["role"].strip(),
         "difficulty": difficulty,
@@ -67,9 +68,11 @@ def normalize_record(raw):
         "p0_p1_count": blocking,
         "escalated": bool(raw.get("escalated", False)),
     }
-    for optional in ("group_id", "notes"):
+    for optional in ("group_id", "notes", "policy_variant", "rule_version", "failure_mode"):
         if _nonempty(raw.get(optional)):
             record[optional] = raw[optional].strip()
+    if "policy_variant" in record and record["policy_variant"] not in ("A", "B"):
+        raise ValueError("policy_variant must be 'A' or 'B'")
     return record
 
 

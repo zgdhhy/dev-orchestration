@@ -403,4 +403,3 @@ export function createTransportController(deps: TransportControllerDeps) {
   }
 }
 
-export type TransportController = ReturnType<typeof createTransportController>

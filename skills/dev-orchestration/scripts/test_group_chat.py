@@ -9,6 +9,8 @@ import tempfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SCRIPT = str(SCRIPTS_DIR / "group_chat.py")
+# Offline tests never invoke a real Orca CLI; the peer-routing test opts back in with a mock binary.
+os.environ.setdefault("DEV_ORCHESTRATION_GROUP_ROUTE", "0")
 TASKS_SCRIPT = str(SCRIPTS_DIR / "tasks.py")
 
 
@@ -386,6 +388,137 @@ def test_stats_subcommand():
         assert stats_after["group_id"] == "stats-demo"
         assert stats_after["title"] == "重置后"
         assert stats_after["messages"] == {"total": 2, "by_type": {"message": 1, "system": 1, "decision": 0}}
+        # Disbanded groups are read-only for every mutating CLI subcommand.
+        for bad in (
+            ("say", "解散后消息", "--from", "w1"),
+            ("handoff", "--member", "w1", "--done", "x"),
+            ("decision", "--title", "t", "--text", "x", "--option", "y"),
+            ("brief", "--summary", "x"),
+            ("member", "--id", "w9", "--role", "worker"),
+        ):
+            run_gc("--cwd", str(repo), *bad, env=env, expect_code=1)
+        stats_after_guard = json.loads(run_gc("--cwd", str(repo), "stats", env=env))
+        assert stats_after_guard["messages"] == stats_after["messages"]
+
+
+def test_stability_guards():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state_root = root / "state"
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        (repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        env = {"ORCA_GROUP_STATE_ROOT": str(state_root)}
+        init = json.loads(run_gc(
+            "--cwd", str(repo), "init", "--group-id", "stability", "--title", "稳定性",
+            "--members-json", json.dumps([{"id": "owner", "role": "coordinator"}, {"id": "w1", "role": "worker"}], ensure_ascii=False),
+            env=env,
+        ))
+        gdir = Path(init["group_dir"])
+        events = gdir / "events.jsonl"
+
+        # Stale lock left by a crashed process is reclaimed instead of failing closed.
+        import filelock
+        lock_path = filelock.group_lock_path(gdir)
+        assert lock_path.name.startswith("dev-orchestration-group-")
+        lock_path.write_text(json.dumps({"pid": 999999999, "ts": 0, "token": "dead"}), encoding="utf-8")
+        run_gc("--cwd", str(repo), "say", "锁恢复后写入", "--from", "w1", env=env)
+        assert not lock_path.exists()
+
+        # A live lock is respected (fail-closed) while held by the current process.
+        with filelock.group_lock(gdir):
+            run_gc("--cwd", str(repo), "say", "被锁阻塞", "--from", "w1", env=env, expect_code=1)
+        run_gc("--cwd", str(repo), "say", "锁释放后写入", "--from", "w1", env=env)
+
+        # Truncated tail line is rejected instead of corrupting the stream.
+        original = events.read_bytes()
+        events.write_bytes(original + b'{"broken":')
+        run_gc("--cwd", str(repo), "say", "截断后写入", "--from", "w1", env=env, expect_code=1)
+        events.write_bytes(original)
+
+        # Missing trailing newline is repaired before appending a new event.
+        events.write_bytes(original.rstrip(b"\n"))
+        run_gc("--cwd", str(repo), "say", "补换行后写入", "--from", "w1", env=env)
+        lines = [ln for ln in events.read_text(encoding="utf-8").split("\n") if ln.strip()]
+        for ln in lines:
+            json.loads(ln)
+
+        # Disband is enforced inside the lock; rename remains allowed on disbanded groups.
+        run_gc("--cwd", str(repo), "disband", env=env)
+        from group_stream import append_event
+        try:
+            append_event(gdir, "msg.post", {"from": "w1", "text": "x"})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("append_event must refuse writes to a disbanded group")
+        run_gc("--cwd", str(repo), "rename", "已解散改名", env=env)
+
+
+def test_peer_mention_routing():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state_root = root / "state"
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        (repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+        log = root / "orca.log"
+        mock_cli = root / "mock-orca"
+        mock_cli.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, os, sys\n"
+            "with open(os.environ['MOCK_ORCA_LOG'], 'a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "print(json.dumps({'ok': True}))\n",
+            encoding="utf-8",
+        )
+        mock_cli.chmod(0o700)
+
+        env = {
+            "ORCA_GROUP_STATE_ROOT": str(state_root),
+            "DEV_ORCHESTRATION_GROUP_ROUTE": "1",
+            "ORCA_CLI_COMMAND": str(mock_cli),
+            "MOCK_ORCA_LOG": str(log),
+        }
+        members = [
+            {"id": "owner", "role": "coordinator", "name": "林深", "dispatch_id": "ctx_lead01"},
+            {"id": "w1", "role": "worker", "name": "夏禾", "dispatch_id": "ctx_work01"},
+            {"id": "w2", "role": "worker", "name": "周予", "dispatch_id": "ctx_work02"},
+        ]
+        run_gc("--cwd", str(repo), "init", "--group-id", "peer-demo", "--title", "协作测试",
+               "--members-json", json.dumps(members, ensure_ascii=False), "--seed", "3", env=env)
+
+        # Worker-to-worker @mention: direct delivery to the peer plus a non-interrupt CC to the Coordinator.
+        res = json.loads(run_gc("--cwd", str(repo), "say", "@{w2} 请确认接口字段", "--from", "w1", env=env))
+        assert [r["target_member_id"] for r in res["routing"]] == ["w2", "owner"]
+        assert all(r["mode"] == "orchestration" and r["status"] == "delivered" for r in res["routing"])
+        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        assert len(calls) == 2
+        assert calls[0][:4] == ["orchestration", "send", "--environment", "local"]
+        assert calls[0][calls[0].index("--to") + 1] == "dispatch:ctx_work02"
+        assert "--interrupt" not in calls[0]
+        assert calls[1][calls[1].index("--to") + 1] == "dispatch:ctx_lead01"
+
+        # Boss messages are routed by the plugin router, not duplicated here.
+        boss = json.loads(run_gc("--cwd", str(repo), "say", "@{w1} 请看下", "--from", "boss", env=env))
+        assert boss["routing"] == []
+
+        # Unaddressable peers are skipped without receipts.
+        run_gc("--cwd", str(repo), "member", "--id", "w3", "--role", "worker", "--name", "白露", env=env)
+        skip = json.loads(run_gc("--cwd", str(repo), "say", "@{w3} 帮个忙", "--from", "w1", env=env))
+        assert skip["routing"] == []
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 2
 
 
 def test_brief_rename_archive_and_session_capture():
@@ -437,4 +570,6 @@ if __name__ == "__main__":
     test_worktree_shared_resolution_and_concurrent_appends()
     test_stats_subcommand()
     test_brief_rename_archive_and_session_capture()
+    test_peer_mention_routing()
+    test_stability_guards()
     print("group chat stream & exporter OK")

@@ -177,21 +177,6 @@
     return tokens
   }
 
-  function renderMentionedPlain(seg, matcher) {
-    const tokens = []
-    tokenizeTextSegment(seg, matcher, tokens)
-    let out = ''
-    for (let i = 0; i < tokens.length; i++) {
-      const t = tokens[i]
-      if (t.type === 'mention') {
-        out += `<span class="mention" data-member-id="${esc(t.memberId)}">${esc(t.display)}</span>`
-      } else {
-        out += esc(t.text)
-      }
-    }
-    return out
-  }
-
   function formatInlineStyles(seg, matcher) {
     const placeholders = []
     const stash = (html) => {

@@ -10,12 +10,20 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import * as readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
 
 const SCHEMA_VERSION = 1
 const EVENTS_FILENAME = 'events.jsonl'
 const MEMBER_REF_RE = /(@?)\{([A-Za-z0-9_-]+)\}/g
 const FLOCK_BIN = '/usr/bin/flock'
 const LOCK_TIMEOUT_MS = 3000
+const LOCK_STALE_MS = 5 * 60 * 1000
+const PLUGIN_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'orca-plugin.json'), 'utf8'))
+    return typeof pkg.version === 'string' ? pkg.version : '0.1.0'
+  } catch { return '0.1.0' }
+})()
 
 function safeRealpath(p) {
   try { return fs.realpathSync(p) } catch { return path.resolve(p) }
@@ -76,6 +84,7 @@ function loadGroup(groupDir) {
   let initEventId = null
   let active = false
   let disbanded = false
+  let lang = 'zh'
   const members = new Map()
   for (const evt of readEvents(groupDir)) {
     if (evt.type === 'group.init') {
@@ -83,6 +92,7 @@ function loadGroup(groupDir) {
       initEventId = typeof evt.id === 'string' ? evt.id : null
       active = true
       disbanded = false
+      lang = evt.data?.lang === 'en' ? 'en' : 'zh'
       members.clear()
     } else if (evt.type === 'member.upsert' && evt.data?.id) {
       const prev = members.get(evt.data.id) || { id: evt.data.id, role: 'worker', name: evt.data.id }
@@ -92,7 +102,7 @@ function loadGroup(groupDir) {
       disbanded = true
     }
   }
-  return { groupId, initEventId, active, disbanded, members }
+  return { groupId, initEventId, active, disbanded, lang, members }
 }
 
 function hasFlock() {
@@ -145,23 +155,59 @@ function withFlock(groupDir, fn) {
 async function withLockfile(groupDir, fn) {
   const digest = crypto.createHash('sha1').update(safeRealpath(groupDir)).digest('hex').slice(0, 16)
   const lockPath = path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
+  const token = crypto.randomBytes(8).toString('hex')
   const deadline = Date.now() + LOCK_TIMEOUT_MS
   for (;;) {
+    const now = Date.now()
     let fd = null
     try {
       fd = fs.openSync(lockPath, 'wx', 0o600)
     } catch (err) {
       if (err.code !== 'EEXIST') throw err
+      if (lockIsStale(lockPath, now)) {
+        try { fs.unlinkSync(lockPath) } catch { /* ignore */ }
+        continue
+      }
       if (Date.now() >= deadline) throw new Error(`Timed out acquiring group lock ${lockPath} (fail-closed)`)
       await sleep(10)
       continue
     }
     try {
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, ts: now, token }))
+    } finally {
+      fs.closeSync(fd)
+    }
+    try {
       return await fn()
     } finally {
-      try { fs.closeSync(fd) } catch { /* ignore */ }
-      try { fs.unlinkSync(lockPath) } catch { /* ignore */ }
+      try {
+        const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'))
+        if (info.token === token) fs.unlinkSync(lockPath)
+      } catch { /* ignore */ }
     }
+  }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err.code === 'EPERM'
+  }
+}
+
+function lockIsStale(lockPath, now) {
+  let raw
+  try { raw = fs.readFileSync(lockPath, 'utf8') } catch { return false }
+  try {
+    const info = JSON.parse(raw)
+    if (typeof info.ts === 'number' && now - info.ts > LOCK_STALE_MS) return true
+    if (typeof info.pid === 'number' && !pidAlive(info.pid)) return true
+    return false
+  } catch {
+    try { return now - fs.statSync(lockPath).mtimeMs > 10_000 } catch { return false }
   }
 }
 
@@ -296,6 +342,99 @@ function expandAndExtractMentions(text, membersMap) {
   return { text: expanded, mentions }
 }
 
+function memberAddress(member) {
+  const raw = String(member?.dispatch_id || '').trim()
+  if (raw) {
+    if (/^(dispatch:|run:|orca_session_id:)/.test(raw)) return raw
+    if (raw.startsWith('run_')) return `run:${raw}`
+    if (raw.startsWith('ctx_')) return `dispatch:${raw}`
+    if (raw.startsWith('term_')) return raw
+  }
+  const sid = String(member?.session_id || '').trim()
+  if (sid) return sid.startsWith('orca_session_id:') ? sid : `orca_session_id:${sid}`
+  const tid = String(member?.terminal_id || '').trim()
+  return tid.startsWith('term_') ? tid : null
+}
+
+function resolveOrcaCli() {
+  const explicit = String(process.env.ORCA_CLI_COMMAND || '').trim()
+  if (explicit) return explicit
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  for (const name of ['orca', 'orca-ide']) {
+    for (const dir of dirs) {
+      const cand = path.join(dir, name)
+      try { fs.accessSync(cand, fs.constants.X_OK); return cand } catch { /* keep looking */ }
+    }
+  }
+  return null
+}
+
+function deliverDirect(cli, environment, address, name, body) {
+  try {
+    const out = execFileSync(cli, [
+      'orchestration', 'send', '--environment', environment, '--to', address,
+      '--type', 'handoff', '--subject', `Project Group message for @${name}`,
+      '--body', body, '--json',
+    ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const parsed = JSON.parse(String(out || '').trim() || '{}')
+    return Boolean(parsed?.ok)
+  } catch {
+    return false
+  }
+}
+
+/** Best-effort worker-to-worker @mention delivery; Boss messages are routed by the plugin router. */
+async function routePeerMentions(groupDir, lang, members, senderId, mentions, text, msgId, expectedGroup) {
+  const sender = members.get(senderId)
+  if (!sender || sender.role === 'boss' || process.env.DEV_ORCHESTRATION_GROUP_ROUTE === '0') return []
+  const cli = resolveOrcaCli()
+  if (!cli) return []
+  const environment = String(process.env.DEV_ORCHESTRATION_ORCA_ENVIRONMENT || 'local').trim() || 'local'
+  const isZh = lang !== 'en'
+  const senderName = sender.name || sender.id
+  const receipts = []
+  const delivered = []
+  const emit = async (target, detail) => {
+    try {
+      const evt = await appendEvent(groupDir, 'delivery.receipt', {
+        msg_id: msgId, target_member_id: target.id, target_name: target.name || target.id,
+        mode: 'orchestration', status: 'delivered', detail,
+      }, expectedGroup)
+      receipts.push({
+        id: evt.id, seq: evt.seq, target_member_id: target.id,
+        target_name: target.name || target.id, mode: 'orchestration', status: 'delivered', detail,
+      })
+    } catch { /* receipt is best-effort; the message itself is already stored */ }
+  }
+  for (const mid of mentions) {
+    const target = members.get(mid)
+    if (!target || target.id === senderId || target.role === 'boss') continue
+    const addr = memberAddress(target)
+    if (!addr) continue
+    const targetName = target.name || target.id
+    const body = isZh
+      ? `[群成员 @${senderName} 点名] @${senderName} 在项目群中联系了你（@${targetName}），请直接在项目群回复协商：\n${text}`
+      : `[Group member @${senderName} mention] @${senderName} mentioned you (@${targetName}) in the Project Group. Reply directly in the group to coordinate:\n${text}`
+    if (deliverDirect(cli, environment, addr, targetName, body)) {
+      await emit(target, `群成员直达 @${targetName}`)
+      delivered.push(target)
+    }
+  }
+  const coordinator = [...members.values()].find((m) => m.role === 'coordinator')
+  if (delivered.length > 0 && coordinator && coordinator.id !== senderId && !mentions.includes(coordinator.id)) {
+    const ccAddr = memberAddress(coordinator)
+    if (ccAddr) {
+      const coordName = coordinator.name || coordinator.id
+      const names = delivered.map((t) => `@${t.name || t.id}`).join(' ')
+      const ccBody = isZh
+        ? `[项目群抄送主控] @${senderName} 直接向 ${names} 发出协作消息：${text}`
+        : `[Project Group CC to Coordinator] @${senderName} sent a direct coordination message to ${names}: ${text}`
+      if (deliverDirect(cli, environment, ccAddr, coordName, ccBody)) await emit(coordinator, `已抄送主控 @${coordName}`)
+    }
+  }
+  return receipts
+}
+
 const TOOLS = [
   {
     name: 'group_post',
@@ -382,7 +521,7 @@ function resolveMember(explicit, members, argName, fallback) {
 
 async function handleToolCall(name, args = {}) {
   const groupDir = resolveGroupDir(args.group_dir)
-  const { groupId, initEventId, active, disbanded, members } = loadGroup(groupDir)
+  const { groupId, initEventId, active, disbanded, lang, members } = loadGroup(groupDir)
   if (!groupId) throw new Error(`No initialized Project Group Chat found at ${groupDir}`)
 
   if (name === 'group_read') {
@@ -449,7 +588,8 @@ async function handleToolCall(name, args = {}) {
     }
     if (args.meta) data.meta = String(args.meta)
     const evt = await appendEvent(groupDir, 'msg.post', data, expectedGroup)
-    return { ok: true, id: evt.id, seq: evt.seq, mentions }
+    const routing = await routePeerMentions(groupDir, lang, members, from, mentions, text, evt.id, expectedGroup)
+    return { ok: true, id: evt.id, seq: evt.seq, mentions, routing }
   }
 
   throw new Error(`Unknown tool: ${name}`)
@@ -469,7 +609,7 @@ async function respond(req) {
         result: {
           protocolVersion: '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'dev-orchestration-group', version: '0.1.0' },
+          serverInfo: { name: 'dev-orchestration-group', version: PLUGIN_VERSION },
         },
       })
     } else if (method === 'tools/list') {

@@ -8,6 +8,7 @@ import { assertNotSymlink, safeRealpath } from './workspace'
 
 const FLOCK_BIN = '/usr/bin/flock'
 const LOCK_TIMEOUT_MS = 3000
+const LOCK_STALE_MS = 5 * 60 * 1000
 
 function hasFlock(): boolean {
   return process.platform !== 'win32' && fs.existsSync(FLOCK_BIN)
@@ -80,14 +81,20 @@ function withFlock<T>(groupDir: string, fn: () => T | Promise<T>): Promise<T> {
 async function withLockfile<T>(groupDir: string, fn: () => T | Promise<T>): Promise<T> {
   const digest = crypto.createHash('sha1').update(safeRealpath(groupDir)).digest('hex').slice(0, 16)
   const lockPath = path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
+  const token = crypto.randomBytes(8).toString('hex')
   const deadline = Date.now() + LOCK_TIMEOUT_MS
   for (;;) {
+    const now = Date.now()
     let fd: number | null = null
     try {
       fd = fs.openSync(lockPath, 'wx', 0o600)
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code !== 'EEXIST') throw err
+      if (lockIsStale(lockPath, now)) {
+        try { fs.unlinkSync(lockPath) } catch { /* ignore */ }
+        continue
+      }
       if (Date.now() >= deadline) {
         throw new Error(`Timed out acquiring group lock ${lockPath} (fail-closed)`)
       }
@@ -95,19 +102,41 @@ async function withLockfile<T>(groupDir: string, fn: () => T | Promise<T>): Prom
       continue
     }
     try {
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, ts: now, token }))
+    } finally {
+      fs.closeSync(fd)
+    }
+    try {
       return await fn()
     } finally {
       try {
-        fs.closeSync(fd)
-      } catch {
-        // ignore
-      }
-      try {
-        fs.unlinkSync(lockPath)
-      } catch {
-        // ignore
-      }
+        const info = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { token?: string }
+        if (info.token === token) fs.unlinkSync(lockPath)
+      } catch { /* ignore */ }
     }
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function lockIsStale(lockPath: string, now: number): boolean {
+  let raw: string
+  try { raw = fs.readFileSync(lockPath, 'utf8') } catch { return false }
+  try {
+    const info = JSON.parse(raw) as { pid?: number; ts?: number }
+    if (typeof info.ts === 'number' && now - info.ts > LOCK_STALE_MS) return true
+    if (typeof info.pid === 'number' && !pidAlive(info.pid)) return true
+    return false
+  } catch {
+    try { return now - fs.statSync(lockPath).mtimeMs > 10_000 } catch { return false }
   }
 }
 

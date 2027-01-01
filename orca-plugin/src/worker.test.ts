@@ -16,6 +16,7 @@ let worker: TestWorker | undefined
 let tempRoot: string | undefined
 
 afterEach(async () => {
+  resetInterruptThrottle()
   main.setTestCliRunner(null)
   main.setTestSshRunner(null)
   if (worker) {

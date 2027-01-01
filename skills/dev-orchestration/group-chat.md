@@ -20,11 +20,12 @@ Deliver a single continuous, real-time **Project Group Chat** backed by an **out
    - Prefer matching the group's language (in Chinese groups, communicate naturally in Chinese rather than pasting pure-English commit logs). Write for a reader who hasn't seen the code or original prompt: lead with **what changed/concluded**, **why**, and **the visible impact or next step** in plain language; put commit hashes, branch/track codes, long file lists, and test commands into collapsible `evidence` when helpful (necessary technical terms or short code snippets are fine).
    - When updating your own status or session ID for an already-registered member, keep the nickname assigned by the Coordinator (omit `--name` unless intentionally renaming).
    - Live "working / waiting / blocked" indicators come from Orca's native `agent.status.changed` events — avoid streaming raw tool logs.
-   - Collaborators post at **4 disciplined triggers**:
+   - Collaborators post concise, outsider-readable updates at **three disciplined triggers**:
      1. **Kickoff ack**: Confirm assigned scope, concrete plan, and workspace/worktree.
      2. **Key progress or blocker**: Milestone reached, interface contract decision, or real blocker with context & proposed options (`meta: "⚠ 卡点"`).
-     3. **Immediate reply to Boss `@` mention**: When receiving `[老板紧急点名 - 请立即插队回复]`, **pause the current step immediately**, reply directly in the group chat first, then resume.
-     4. **Delivery / Audit verdict**: Plain-language summary of deliverable/verdict, verification `evidence` (commands/test counts), and residual risks (`meta: "✓ 已交付"`).
+     3. **Delivery / Audit verdict**: Plain-language summary of deliverable/verdict, verification `evidence` (commands/test counts), and residual risks (`meta: "✓ 已交付"`).
+   - **Immediate reply to Boss `@` mention**: When receiving `[老板紧急点名 - 请立即插队回复]`, **pause the current step immediately**, reply directly in the group chat first, then resume.
+   - **Worker-to-worker `@` mentions**: A worker posting `@peer` via `group_chat.py say` delivers directly to the peer's orchestration address (no interrupt) and CCs the Coordinator; peers negotiate interface contracts without routing everything through the Coordinator.
 
 ## Dual-Channel Posting (MCP + CLI)
 
@@ -83,6 +84,7 @@ python3 -B "$SKILL_DIR/scripts/group_chat.py" disband --clear
   2. Delivers via `orca orchestration send --to <addr> --type handoff --priority urgent --interrupt` so the target interrupts immediately and replies in the group instead of waiting for the next turn (automatically falls back to queued `--priority urgent` if `--interrupt` is unsupported by the target). **Interrupt throttling**: to avoid interrupt storms from rapid Boss messages, each member is interrupted at most twice per 8-second window; further messages within the window are coalesced into the urgent queue (no `--interrupt`) and the receipt notes `打断节流`.
   3. Automatically falls back to Coordinator when the target has exited or is unreachable, appending a visible `delivery.receipt` (`已插队直达` / `已通过编排队列直达`).
   4. **Coordinator CC**: Direct Boss `@` instructions are flagged as `directive` and CC'd to Coordinator so acceptance criteria and audits stay aligned.
+- **Worker-to-worker direct mentions**: `group_chat.py say --from <worker> "@{peer} ..."` appends the message, then best-effort delivers to each addressable non-Boss peer via `orca orchestration send` (no `--interrupt`) and sends one non-interrupt CC to the Coordinator, recording `delivery.receipt` events. Boss messages are routed by the plugin router instead. Set `DEV_ORCHESTRATION_GROUP_ROUTE=0` to disable CLI peer routing.
 - **Idempotent Decision Cards**: Clicking an option resolves the decision once across Panel/Editor/Status Bar, syncs `orca orchestration gate-resolve` when `gate_id` is set, and notifies Coordinator.
 
 ## Main Conversation & Graceful Fallback

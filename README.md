@@ -43,7 +43,7 @@
 
 ## 工作机制
 
-以团队选择笔记软件为例：主控先确认预算和验收标准，再并行安排调研；下图展示用户要求独立核查价格与迁移结论的情形。派发前列出分工、依赖和交付物，重大方向取舍或不可逆操作先征得用户确认。
+以团队选择笔记软件为例：主控先侦察改动面、用可观察锚点评定难度并确认验收标准，再并行安排调研；下图展示用户要求独立核查价格与迁移结论的情形。派发前列出分工、依赖和交付物，重大方向取舍或不可逆操作先征得用户确认。
 
 ![笔记软件选型示例。主控按需咨询参谋，并行安排价格、功能和迁移调研，汇总后独立审查。错误退回修正，缺证补齐复审，通过后由用户验收。](docs/orchestration.svg)
 
@@ -84,13 +84,15 @@ python3 -B skills/dev-orchestration/scripts/test_plan.py
 python3 -B skills/dev-orchestration/scripts/test_sessions.py
 python3 -B skills/dev-orchestration/scripts/test_avatar.py
 python3 -B skills/dev-orchestration/scripts/test_group_chat.py
+python3 -B skills/dev-orchestration/scripts/test_orchd.py
+python3 -B skills/dev-orchestration/scripts/test_evolve.py
 python3 -B evals/run_evals.py
 orca plugin validate ./orca-plugin --json
 orca plugin test ./orca-plugin --json
 orca plugin check ./orca-plugin --json
 ```
 
-预期输出为 `isolated workflow OK`、`orca plan OK`、`session cleanup OK`、`dual-engine avatar generator OK`、`group chat stream & exporter OK`、`orchestration evals OK`，且 `orca-plugin` 的 `validate` / `test` / `check` 均为 `"ok": true`。
+预期输出为 `isolated workflow OK`、`orca plan OK`、`session cleanup OK`、`dual-engine avatar generator OK`、`group chat stream & exporter OK`、`orchestration engine OK`、`self-evolution OK`、`orchestration evals OK`，且 `orca-plugin` 的 `validate` / `test` / `check` 均为 `"ok": true`。
 
 ---
 
@@ -124,9 +126,12 @@ orca plugin check ./orca-plugin --json
 | [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（`mix` / `lorelei` / `nice` 与 `--skip-existing`） |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |
 | [skills/dev-orchestration/scripts/ledger.py](skills/dev-orchestration/scripts/ledger.py) | 本机编排结果台账（追加记录与按模型/难度聚合报告），为画像调整与评测提供证据 |
+| [skills/dev-orchestration/scripts/orchd.py](skills/dev-orchestration/scripts/orchd.py) | 可执行编排引擎：事件溯源任务 DAG、策略即代码门禁（派发/审查/交付）、崩溃恢复 |
+| [skills/dev-orchestration/scripts/evolve.py](skills/dev-orchestration/scripts/evolve.py) | 自进化闭环：从台账学习路由策略、A/B 对比晋升、规则基准与失败模式挖掘 |
+| [skills/dev-orchestration/engine.md](skills/dev-orchestration/engine.md) | 引擎、策略门禁与自进化闭环使用说明 |
 | [evals/](evals/) | 离线行为评测：审查门禁、台账聚合与文档契约场景（`run_evals.py` + `scenarios.json`） |
 | [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 确定性 `revision` 版本摘要计算与独立审查门禁校验 |
 | [skills/dev-orchestration/scripts/sessions.py](skills/dev-orchestration/scripts/sessions.py) | 跨平台编排子会话只读扫描与安全归档/清理 |
-| [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) · [test_avatar.py](skills/dev-orchestration/scripts/test_avatar.py) · [test_group_chat.py](skills/dev-orchestration/scripts/test_group_chat.py) | 离线自动化测试 |
+| [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) · [test_avatar.py](skills/dev-orchestration/scripts/test_avatar.py) · [test_group_chat.py](skills/dev-orchestration/scripts/test_group_chat.py) · [test_orchd.py](skills/dev-orchestration/scripts/test_orchd.py) · [test_evolve.py](skills/dev-orchestration/scripts/test_evolve.py) | 离线自动化测试 |
 
 本技能仅持久保存本机白名单 `~/.config/dev-orchestration/whitelist.json`，运行态以 Orca 实时任务与会话状态为准；中断后据此恢复，无法确认当前版本的验证结果时按风险分档重新核验。

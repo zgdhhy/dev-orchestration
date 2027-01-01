@@ -17,10 +17,17 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from filelock import exclusive_lock  # noqa: E402
+import ledger  # noqa: E402
+import evolve  # noqa: E402
 
 DIFFICULTIES = ("low", "medium", "high", "extreme")
 LEVELS = ("low", "medium", "high")
 EXTREME_EFFORTS = {"max", "ultra", "persistent"}
+RECOMMENDED_EFFORT = {"low": "low", "medium": "medium", "high": "high", "extreme": "xhigh"}
+
+
+def _recommended_effort(difficulty, policy=None):
+    return evolve.recommended_effort(difficulty, policy)
 
 
 @contextmanager
@@ -364,12 +371,17 @@ def _assignment_warnings(agent_id, model_info, difficulty, effort):
     prof = model_info.get("profile")
     if not prof:
         warnings.append(f"No local profile for '{agent_id}/{mid}'; consider setting tier/cost/note via --set-whitelist")
+    recommended = _recommended_effort(difficulty)
     if effort in EXTREME_EFFORTS and difficulty != "extreme":
         warnings.append(f"Extreme effort '{effort}' on '{difficulty}' difficulty; reserve max/ultra/persistent for extreme tasks")
     elif difficulty == "low" and effort in {"high", "xhigh"}:
         warnings.append(f"High effort '{effort}' on low difficulty; consider a lower effort to save quota")
     if difficulty in ("high", "extreme") and effort == "low":
         warnings.append(f"Low effort on '{difficulty}' difficulty; consider raising effort")
+    if recommended and effort is not None and effort != recommended and not (
+        difficulty == "extreme" and effort in ("high", "max", "ultra", "persistent")
+    ) and not (difficulty == "medium" and effort == "default") and not (difficulty == "low" and effort in {"high", "xhigh"}):
+        warnings.append(f"Recommended effort for '{difficulty}' difficulty is '{recommended}', got '{effort}'")
     if isinstance(prof, dict):
         if difficulty == "low" and prof.get("cost") == "high":
             warnings.append(f"High-cost model '{agent_id}/{mid}' on low difficulty; consider a lower-cost model")
@@ -378,11 +390,28 @@ def _assignment_warnings(agent_id, model_info, difficulty, effort):
     return warnings
 
 
+def _ledger_index():
+    """Load local outcome evidence by (agent, model, difficulty); empty when the ledger is absent."""
+    try:
+        rows = ledger.report().get("groups", [])
+    except (OSError, ValueError):
+        return {}
+    return {(r["agent"], r["model"], r["difficulty"]): {
+        "dispatches": r["dispatches"],
+        "avg_rework_rounds": r["avg_rework_rounds"],
+        "audit_pass_rate": r["audit_pass_rate"],
+        "p0_p1_total": r["p0_p1_total"],
+        "escalations": r["escalations"],
+    } for r in rows}
+
+
 def assign(tasks, data):
     if not isinstance(tasks, list) or not tasks:
         raise ValueError("Submit a non-empty JSON array of task assignments")
     agents = data.get("agents", {})
     required_fields = {"role", "difficulty", "agent", "model", "effort"}
+    ledger_index = _ledger_index()
+    policy = evolve.load_policy()
     rows = []
     for idx, task in enumerate(tasks, 1):
         if not isinstance(task, dict) or not required_fields.issubset(task):
@@ -437,7 +466,14 @@ def assign(tasks, data):
             "model": model_id,
             "effort": effort,
             "args": flags,
+            "recommended_effort": _recommended_effort(difficulty, policy),
         }
+        suggested_model = evolve.recommended_model(difficulty, policy)
+        if suggested_model:
+            row["recommended_model"] = suggested_model
+        evidence = ledger_index.get((agent_id, model_id, difficulty))
+        if evidence:
+            row["ledger"] = evidence
         warnings = _assignment_warnings(agent_id, model_info, difficulty, effort)
         if warnings:
             row["warnings"] = warnings

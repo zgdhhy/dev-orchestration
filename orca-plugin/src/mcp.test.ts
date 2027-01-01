@@ -90,6 +90,81 @@ test('mcp-server.mjs exposes group tools and appends atomically to shared events
   }
 })
 
+test('MCP group_post delivers worker-to-worker @mentions directly and CCs the Coordinator', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-mcp-route-'))
+  try {
+    const groupDir = path.join(tmp, 'grp')
+    const log = path.join(tmp, 'orca.log')
+    const mockCli = path.join(tmp, 'mock-orca')
+    fs.writeFileSync(mockCli, `#!${process.execPath}\nconst fs = require('fs'); fs.appendFileSync(process.env.MOCK_ORCA_LOG, JSON.stringify(process.argv.slice(2)) + '\\n'); process.stdout.write(JSON.stringify({ ok: true }))\n`, { mode: 0o700 })
+    await appendEvent(groupDir, 'group.init', { group_id: 'mcp-route', title: '路由联调', risk: 'low', lang: 'zh' })
+    await appendEvent(groupDir, 'member.upsert', { id: 'owner', role: 'coordinator', name: '林深', dispatch_id: 'ctx_lead01' })
+    await appendEvent(groupDir, 'member.upsert', { id: 'w1', role: 'worker', name: '夏禾', dispatch_id: 'ctx_work01' })
+    await appendEvent(groupDir, 'member.upsert', { id: 'w2', role: 'worker', name: '周予', dispatch_id: 'ctx_work02' })
+
+    const res = await runMcpSession(
+      [
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'group_post', arguments: { from: 'w1', text: '@{w2} 请确认接口字段' } } },
+      ],
+      {
+        DEV_ORCHESTRATION_GROUP_DIR: groupDir,
+        DEV_ORCHESTRATION_GROUP_ROUTE: '1',
+        ORCA_CLI_COMMAND: mockCli,
+        MOCK_ORCA_LOG: log,
+      }
+    )
+    const payload = JSON.parse((res[0].result as { content: Array<{ text: string }> }).content[0].text) as {
+      routing: Array<{ target_member_id: string; status: string }>
+    }
+    assert.deepEqual(payload.routing.map((r) => r.target_member_id), ['w2', 'owner'])
+    assert.ok(payload.routing.every((r) => r.status === 'delivered'))
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[])
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0][calls[0].indexOf('--to') + 1], 'dispatch:ctx_work02')
+    assert.ok(!calls[0].includes('--interrupt'))
+    assert.equal(calls[1][calls[1].indexOf('--to') + 1], 'dispatch:ctx_lead01')
+    const state = loadState(groupDir)
+    assert.equal(state.receipts[Object.keys(state.receipts)[0]].length, 2)
+
+    // Boss posts are routed by the plugin router, and routing can be disabled explicitly.
+    const boss = await runMcpSession(
+      [{ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'group_post', arguments: { from: 'owner', text: '@{w2} 请复核' } } }],
+      { DEV_ORCHESTRATION_GROUP_DIR: groupDir, DEV_ORCHESTRATION_GROUP_ROUTE: '1', ORCA_CLI_COMMAND: mockCli, MOCK_ORCA_LOG: log }
+    )
+    const bossPayload = JSON.parse((boss[0].result as { content: Array<{ text: string }> }).content[0].text) as { routing: unknown[] }
+    assert.equal(bossPayload.routing.length, 1)
+    const disabled = await runMcpSession(
+      [{ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'group_post', arguments: { from: 'w1', text: '@{w2} 再确认' } } }],
+      { DEV_ORCHESTRATION_GROUP_DIR: groupDir, DEV_ORCHESTRATION_GROUP_ROUTE: '0', ORCA_CLI_COMMAND: mockCli, MOCK_ORCA_LOG: log }
+    )
+    const disabledPayload = JSON.parse((disabled[0].result as { content: Array<{ text: string }> }).content[0].text) as { routing: unknown[] }
+    assert.deepEqual(disabledPayload.routing, [])
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('MCP recovers a stale lock file left by a crashed writer and cleans it after release', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-mcp-stale-'))
+  try {
+    const groupDir = path.join(tmp, 'grp')
+    await appendEvent(groupDir, 'group.init', { group_id: 'stale-1', title: '陈旧锁', risk: 'low', lang: 'zh' })
+    await appendEvent(groupDir, 'member.upsert', { id: 'w1', role: 'worker', name: '夏禾' })
+    const digest = crypto.createHash('sha1').update(fs.realpathSync(groupDir)).digest('hex').slice(0, 16)
+    const lockPath = path.join(os.tmpdir(), `dev-orchestration-group-${digest}.lock`)
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999999, ts: 0, token: 'dead' }))
+    const res = await runMcpSession(
+      [{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'group_post', arguments: { from: 'w1', text: '陈旧锁恢复' } } }],
+      { DEV_ORCHESTRATION_GROUP_DIR: groupDir, DEV_ORCHESTRATION_GROUP_ROUTE: '0' }
+    )
+    const payload = JSON.parse((res[0].result as { content: Array<{ text: string }> }).content[0].text) as { ok?: boolean }
+    assert.equal(payload.ok, true)
+    assert.equal(fs.existsSync(lockPath), false)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
 test('MCP writes reject deleted and replaced streams and corrupt JSON tails under flock', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-mcp-races-'))
   const methods = ['group_post', 'group_status', 'group_decision']

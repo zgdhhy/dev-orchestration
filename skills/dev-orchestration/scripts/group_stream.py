@@ -15,7 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import avatar as avatar_mod  # noqa: E402
-from filelock import exclusive_lock  # noqa: E402
+from filelock import group_lock  # noqa: E402
 
 SCHEMA_VERSION = 1
 EVENTS_FILENAME = "events.jsonl"
@@ -280,12 +280,48 @@ def read_events(group_dir, since=0):
     return events
 
 
-def append_event(group_dir, event_type, data, *, event_id=None, ts=None):
-    """Atomically append one versioned event to events.jsonl under an exclusive cross-platform lock."""
+def _scan_tail(path):
+    """Validate the stream tail under lock: reject truncated lines, report missing LF and disband state."""
+    if not path.is_file():
+        return {"missing_lf": False, "disbanded": False}
+    raw = path.read_bytes()
+    if not raw:
+        return {"missing_lf": False, "disbanded": False}
+    missing_lf = not raw.endswith(b"\n")
+    lines = raw.split(b"\n")
+    tail = next((ln for ln in reversed(lines) if ln.strip()), b"")
+    if tail:
+        try:
+            json.loads(tail.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("events.jsonl ends with an invalid or truncated JSON line; refusing to append")
+    disbanded = False
+    for ln in reversed(lines):
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        etype = obj.get("type") if isinstance(obj, dict) else None
+        if etype == "group.disband":
+            disbanded = True
+            break
+        if etype == "group.init":
+            break
+    return {"missing_lf": missing_lf, "disbanded": disbanded}
+
+
+def append_event(group_dir, event_type, data, *, event_id=None, ts=None, allow_disbanded=False):
+    """Atomically append one versioned event to events.jsonl under the cross-channel group lock."""
     gdir = Path(group_dir)
     gdir.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = gdir / EVENTS_FILENAME
-    with exclusive_lock(gdir):
+    with group_lock(gdir):
+        tail = _scan_tail(path)
+        if tail["disbanded"] and not allow_disbanded:
+            raise ValueError("Group is disbanded (read-only); refusing to append")
         last_seq = 0
         for parsed in _iter_event_records(path):
             try:
@@ -302,7 +338,10 @@ def append_event(group_dir, event_type, data, *, event_id=None, ts=None):
             "type": event_type,
             "data": data,
         }
-        line_bytes = (json.dumps(evt, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        line = json.dumps(evt, ensure_ascii=False, separators=(",", ":")) + "\n"
+        if tail["missing_lf"]:
+            line = "\n" + line
+        line_bytes = line.encode("utf-8")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             os.write(fd, line_bytes)
@@ -606,7 +645,12 @@ def archive_existing_group(group_dir):
     events_path = gdir / EVENTS_FILENAME
     if not events_path.is_file():
         return None
-    prev = load_state(gdir)
+    with group_lock(gdir):
+        return _archive_existing_group_locked(gdir, prev=load_state(gdir))
+
+
+def _archive_existing_group_locked(gdir, *, prev):
+    events_path = gdir / EVENTS_FILENAME
     prev_id = prev.get("group_id") or "group"
     slug = SAFE_SLUG_RE.sub("-", str(prev_id).strip().lower()).strip("-_")[:20] or "group"
     ts_tag = str(int(prev.get("disbanded_at") or prev.get("created_at") or int(time.time() * 1000)))
@@ -628,7 +672,10 @@ def archive_existing_group(group_dir):
 
 def clear_group_dir(group_dir):
     gdir = Path(group_dir)
-    if gdir.exists():
-        shutil.rmtree(gdir)
-        return True
+    if not gdir.exists():
+        return False
+    with group_lock(gdir):
+        if gdir.exists():
+            shutil.rmtree(gdir)
+            return True
     return False

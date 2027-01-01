@@ -190,7 +190,33 @@ def test_plan():
         models_log.write_text("", encoding="utf-8")
         clean_row = json.loads(call("--assign", json.dumps([batch[2]])))[0]
         assert "warnings" not in clean_row
+        assert clean_row["recommended_effort"] == "xhigh"
+        assert "ledger" not in clean_row
         assert models_log.read_text(encoding="utf-8").splitlines() == ["codex"]
+        # Local ledger outcomes surface as evidence alongside the recommendation.
+        ledger_file = root / ".local" / "state" / "dev-orchestration" / "ledger.jsonl"
+        ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        ledger_file.write_text(json.dumps({
+            "task": "t1", "role": "worker", "difficulty": "extreme", "agent": "codex",
+            "model": "gpt-6.3-astra", "effort": "max", "rework_rounds": 1,
+            "audit_verdict": "pass", "p0_p1_count": 0, "escalated": False,
+        }) + "\n", encoding="utf-8")
+        with_ledger = json.loads(call("--assign", json.dumps([batch[2]])))[0]
+        assert with_ledger["ledger"] == {
+            "dispatches": 1, "avg_rework_rounds": 1.0, "audit_pass_rate": 1.0, "p0_p1_total": 0, "escalations": 0,
+        }
+        ledger_file.unlink()
+        # Learned routing policy overrides recommended effort and surfaces a suggested model.
+        policy_file = root / ".local" / "state" / "dev-orchestration" / "policy.json"
+        policy_file.write_text(json.dumps({
+            "version": 1, "active_variant": "A", "ab_test": False,
+            "effort_by_difficulty": {"extreme": "max"},
+            "models": {"extreme": {"agent": "codex", "model": "gpt-6.3-astra", "score": 1.0, "dispatches": 3}},
+        }), encoding="utf-8")
+        policy_row = json.loads(call("--assign", json.dumps([batch[2]])))[0]
+        assert policy_row["recommended_effort"] == "max"
+        assert policy_row["recommended_model"] == {"agent": "codex", "model": "gpt-6.3-astra", "score": 1.0, "dispatches": 3}
+        policy_file.unlink()
         # Optional domain and extra metadata fields do not block assignment.
         relaxed = json.loads(call("--assign", json.dumps([
             {"role": "Quick Check", "difficulty": "medium", "agent": "codex", "model": "gpt-6.3-astra", "effort": "medium", "note": "extra metadata"}
@@ -320,6 +346,26 @@ def test_plan():
         call("--list", fail=True)
 
 
+def test_recommended_effort_warnings():
+    from plan import _assignment_warnings
+
+    old_env = os.environ.get("DEV_ORCHESTRATION_STATE_ROOT")
+    os.environ["DEV_ORCHESTRATION_STATE_ROOT"] = tempfile.mkdtemp()
+    try:
+        model = {"id": "m", "profile": {"tier": "high", "cost": "high"}}
+        assert _assignment_warnings("a", model, "medium", "default") == []
+        assert _assignment_warnings("a", model, "medium", "medium") == []
+        assert any("Recommended effort" in w for w in _assignment_warnings("a", model, "medium", "high"))
+        assert any("Recommended effort" in w for w in _assignment_warnings("a", model, "high", "medium"))
+        assert not any("Recommended effort" in w for w in _assignment_warnings("a", model, "extreme", "max"))
+    finally:
+        if old_env is None:
+            os.environ.pop("DEV_ORCHESTRATION_STATE_ROOT", None)
+        else:
+            os.environ["DEV_ORCHESTRATION_STATE_ROOT"] = old_env
+
+
 if __name__ == "__main__":
     test_plan()
+    test_recommended_effort_warnings()
     print("orca plan OK")

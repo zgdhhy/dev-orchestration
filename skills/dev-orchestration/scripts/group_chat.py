@@ -4,18 +4,25 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import subprocess
 import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from group_export import RISK_META, ROLE_META, render_markdown, render_standalone_html  # noqa: E402, F401
+from group_export import ROLE_META, render_markdown, render_standalone_html  # noqa: E402
 import group_stream as gs  # noqa: E402
 
 
 def _print_json(payload):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _require_active(state, group_dir):
+    if state.get("disbanded"):
+        raise ValueError(f"Group at {group_dir} has been disbanded (read-only).")
 
 
 def _default_sender(args):
@@ -135,6 +142,7 @@ def _cmd_member(args):
     state = gs.load_state(group_dir)
     if not state["group_id"]:
         raise ValueError(f"No initialized group found at {group_dir}. Run 'group_chat.py init' first.")
+    _require_active(state, group_dir)
 
     members_by_id = {m["id"]: m for m in state["members"]}
     existing = members_by_id.get(args.id)
@@ -169,11 +177,115 @@ def _cmd_member(args):
     return 0
 
 
+def _member_address(member):
+    raw = (member.get("dispatch_id") or "").strip()
+    if raw:
+        if raw.startswith(("dispatch:", "run:", "orca_session_id:")):
+            return raw
+        if raw.startswith("run_"):
+            return f"run:{raw}"
+        if raw.startswith("ctx_"):
+            return f"dispatch:{raw}"
+        if raw.startswith("term_"):
+            return raw
+    sid = (member.get("session_id") or "").strip()
+    if sid:
+        return sid if sid.startswith("orca_session_id:") else f"orca_session_id:{sid}"
+    tid = (member.get("terminal_id") or "").strip()
+    return tid if tid.startswith("term_") else None
+
+
+def _orca_cli_path():
+    explicit = (os.getenv("ORCA_CLI_COMMAND") or "").strip()
+    if explicit:
+        return explicit
+    for name in ("orca", "orca-ide"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _deliver_direct(cli, environment, address, name, body):
+    cmd = [
+        cli, "orchestration", "send", "--environment", environment, "--to", address,
+        "--type", "handoff", "--subject", f"Project Group message for @{name}",
+        "--body", body, "--json",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    try:
+        payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    except ValueError:
+        return False
+    return bool(payload.get("ok"))
+
+
+def _route_peer_mentions(group_dir, state, msg_id, sender, mentions, text):
+    """Best-effort worker-to-worker @mention delivery; Boss messages are routed by the plugin."""
+    if sender.get("role") == "boss" or os.getenv("DEV_ORCHESTRATION_GROUP_ROUTE") == "0":
+        return []
+    cli = _orca_cli_path()
+    if not cli:
+        return []
+    members_by_id = {m["id"]: m for m in state["members"]}
+    environment = (os.getenv("DEV_ORCHESTRATION_ORCA_ENVIRONMENT") or "local").strip() or "local"
+    is_zh = state.get("lang") != "en"
+    sender_name = sender.get("name") or sender["id"]
+    receipts = []
+    delivered_targets = []
+
+    def emit(target, mode, status, detail):
+        evt = gs.append_event(group_dir, "delivery.receipt", {
+            "msg_id": msg_id, "target_member_id": target["id"], "target_name": target["name"],
+            "mode": mode, "status": status, "detail": detail,
+        })
+        receipts.append({"id": evt["id"], "seq": evt["seq"], "target_member_id": target["id"],
+                         "target_name": target["name"], "mode": mode, "status": status, "detail": detail})
+
+    for mid in mentions:
+        target = members_by_id.get(mid)
+        if not target or target["id"] == sender["id"] or target.get("role") == "boss":
+            continue
+        addr = _member_address(target)
+        if not addr:
+            continue
+        target_name = target.get("name") or target["id"]
+        body = (
+            f"[群成员 @{sender_name} 点名] @{sender_name} 在项目群中联系了你（@{target_name}），请直接在项目群回复协商：\n{text}"
+            if is_zh else
+            f"[Group member @{sender_name} mention] @{sender_name} mentioned you (@{target_name}) in the Project Group. Reply directly in the group to coordinate:\n{text}"
+        )
+        if _deliver_direct(cli, environment, addr, target_name, body):
+            emit(target, "orchestration", "delivered", f"群成员直达 @{target_name}")
+            delivered_targets.append(target)
+
+    coordinator = next((m for m in state["members"] if m.get("role") == "coordinator"), None)
+    if delivered_targets and coordinator and coordinator["id"] != sender["id"] and coordinator["id"] not in mentions:
+        cc_addr = _member_address(coordinator)
+        if cc_addr:
+            coord_name = coordinator.get("name") or coordinator["id"]
+            names = " ".join(f"@{t.get('name') or t['id']}" for t in delivered_targets)
+            cc_body = (
+                f"[项目群抄送主控] @{sender_name} 直接向 {names} 发出协作消息：{text}"
+                if is_zh else
+                f"[Project Group CC to Coordinator] @{sender_name} sent a direct coordination message to {names}: {text}"
+            )
+            if _deliver_direct(cli, environment, cc_addr, coord_name, cc_body):
+                emit(coordinator, "orchestration", "delivered", f"已抄送主控 @{coord_name}")
+    return receipts
+
+
 def _cmd_say(args):
     group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
     state = gs.load_state(group_dir)
     if not state["group_id"]:
         raise ValueError(f"No initialized group found at {group_dir}. Run 'group_chat.py init' first.")
+    _require_active(state, group_dir)
     members_by_id = {m["id"]: m for m in state["members"]}
 
     if args.system:
@@ -209,7 +321,8 @@ def _cmd_say(args):
         data["reply_to"] = args.reply_to
 
     evt = gs.append_event(group_dir, "msg.post", data)
-    _print_json({"ok": True, "event": evt})
+    routing = _route_peer_mentions(group_dir, state, evt["id"], sender, mentions, expanded_text)
+    _print_json({"ok": True, "event": evt, "routing": routing})
     return 0
 
 
@@ -218,6 +331,7 @@ def _cmd_decision(args):
     state = gs.load_state(group_dir)
     if not state["group_id"]:
         raise ValueError(f"No initialized group found at {group_dir}.")
+    _require_active(state, group_dir)
     members_by_id = {m["id"]: m for m in state["members"]}
     did = args.decision_id or f"dec_{secrets.token_hex(4)}"
     data = {
@@ -237,6 +351,7 @@ def _cmd_decision(args):
 def _cmd_resolve(args):
     group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
     state = gs.load_state(group_dir)
+    _require_active(state, group_dir)
     dec = next((d for d in state["decisions"] if d["decision_id"] == args.decision_id), None)
     if not dec:
         raise ValueError(f"Unknown decision_id '{args.decision_id}'.")
@@ -264,6 +379,7 @@ def _cmd_status(args):
     group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
     state = gs.load_state(group_dir)
     if args.member and args.status is not None:
+        _require_active(state, group_dir)
         if not any(m["id"] == args.member for m in state["members"]):
             raise ValueError(f"Unknown member id '{args.member}'.")
         evt = gs.append_event(group_dir, "member.upsert", {"id": args.member, "status": args.status})
@@ -337,7 +453,7 @@ def _cmd_stats(args):
         "dispatches_count": len(state["dispatches"]),
         "worktrees": state["worktrees"],
         "worktrees_count": len(state["worktrees"]),
-        "handoffs": sorted(_handoff_dir(group_dir).glob("*.md")) and [f.stem for f in sorted(_handoff_dir(group_dir).glob("*.md"))],
+        "handoffs": [f.stem for f in sorted(_handoff_dir(group_dir).glob("*.md"))],
     })
     return 0
 
@@ -376,8 +492,8 @@ def _avg_resolution_seconds(decisions):
     for d in decisions:
         if d.get("status") != "resolved":
             continue
-        created = d.get("ts") or d.get("created_ts")
-        resolved = d.get("resolved_ts") or d.get("resolved_at")
+        created = d.get("ts")
+        resolved = d.get("resolved_at")
         if isinstance(created, (int, float)) and isinstance(resolved, (int, float)) and resolved >= created:
             deltas.append(resolved - created)
     if not deltas:
@@ -403,6 +519,7 @@ def _cmd_handoff(args):
             return 2
         _print_json({"ok": True, "member": member, "path": str(path), "content": path.read_text(encoding="utf-8")})
         return 0
+    _require_active(state, group_dir)
     if args.file:
         raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
         content = raw.strip()
@@ -431,6 +548,7 @@ def _cmd_brief(args):
     state = gs.load_state(group_dir)
     if not state["group_id"]:
         raise ValueError(f"No initialized group found at {group_dir}.")
+    _require_active(state, group_dir)
     payload = {}
     for field in ("title", "announcement_title", "background", "goal", "scope", "acceptance", "phase", "summary", "risk"):
         val = getattr(args, field, None)
@@ -451,7 +569,7 @@ def _cmd_rename(args):
     title = str(args.title or "").replace("\r", " ").replace("\n", " ").strip()[:80]
     if not title:
         raise ValueError("New title cannot be empty.")
-    evt = gs.append_event(group_dir, "group.rename", {"title": title, "by": args.by})
+    evt = gs.append_event(group_dir, "group.rename", {"title": title, "by": args.by}, allow_disbanded=True)
     _print_json({"ok": True, "seq": evt["seq"], "title": title})
     return 0
 

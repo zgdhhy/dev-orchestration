@@ -234,20 +234,3 @@
 }
 .mention-av img { width: 100%; height: 100%; object-fit: cover; }
 .mention-name { font-weight: 600; white-space: nowrap; }
-.mention-item-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--gc-fg-muted);
-  font-family: var(--gc-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mention-item-spec {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}

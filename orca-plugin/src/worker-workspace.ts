@@ -408,4 +408,3 @@ export function createWorkspaceResolver(deps: WorkspaceResolverDeps) {
   }
 }
 
-export type WorkspaceResolver = ReturnType<typeof createWorkspaceResolver>
