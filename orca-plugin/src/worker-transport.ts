@@ -2,6 +2,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
   DisbandInput, DisbandOutput, GateSyncStatus, GroupStateSnapshot,
+  ProjectGroupSummary, RenameGroupInput, RenameGroupOutput,
   ResolveDecisionInput, ResolveDecisionOutput, SendMessageInput, SendMessageOutput,
 } from './protocol'
 import {
@@ -12,7 +13,7 @@ import { routeBossMessage, syncDecisionGate, type RouterDeps } from './router'
 import {
   appendDecisionResolve, appendEvent, capMessagesForBudget, clearGroupState, conflictError,
   disbandGroup, extractMentions, GroupClosedError, loadState, POINTER_FILENAME,
-  readWorkspacePointer, writeWorkspacePointer,
+  readWorkspacePointer, renameGroup as renameGroupLocal, writeWorkspacePointer,
 } from './store'
 import {
   workspaceMatches, type ActiveWorkspaceState, type RemoteBinding, type TrustedGroupBinding,
@@ -40,7 +41,8 @@ export interface TransportControllerDeps {
   getAutoCcCoordinator: () => boolean
   resolveTrustedGroup: (explicitGroupDir?: string) => Promise<TrustedGroupBinding | null>
   computeState: (gdir: string | null, base?: GroupStateSnapshot) => Promise<GroupStateSnapshot>
-  broadcastState: (target?: string | null, kind?: 'content' | 'presence' | 'disband' | 'workspace') => Promise<GroupStateSnapshot>
+  listProjectGroups: () => Promise<ProjectGroupSummary[]>
+  broadcastState: (target?: string | null, kind?: 'content' | 'presence' | 'disband' | 'workspace' | 'rename') => Promise<GroupStateSnapshot>
   expectedKey: (state: GroupStateSnapshot, requested?: string) => string
   invalidateParsedCache: (gdir: string | null) => void
 }
@@ -350,6 +352,37 @@ export function createTransportController(deps: TransportControllerDeps) {
     })
   }
 
+  async function renameGroup(req: RenameGroupInput): Promise<RenameGroupOutput> {
+    const binding = await deps.resolveTrustedGroup(req.groupDir)
+    if (!binding) throw conflictError('Refusing to rename an untrusted group directory.')
+    const { gdir, state, remote } = binding
+    const expectedGroupKey = deps.expectedKey(state, req.expectedGroupKey)
+    const cleanTitle = String(req.title || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+    if (!cleanTitle) throw new Error('Group title cannot be empty.')
+
+    if (remote) {
+      const transport = createWriteTransport(binding, expectedGroupKey)
+      await transport.appendEvent('group.rename', { title: cleanTitle, by: 'boss' })
+      await transport.syncAfterWrite()
+    } else {
+      await renameGroupLocal(gdir, cleanTitle, { expectedGroupKey, by: 'boss' })
+      deps.invalidateParsedCache(gdir)
+      // Keep matching workspace pointer title in sync if one exists.
+      for (const wp of binding.workspacePaths) {
+        try {
+          const ptr = readWorkspacePointer(wp)
+          if (ptr && ptr.groupDir === gdir && ptr.groupId === state.group_id) {
+            writeWorkspacePointer(wp, gdir, ptr.groupId, cleanTitle)
+          }
+        } catch { /* ignore */ }
+      }
+    }
+
+    const updated = await deps.broadcastState(gdir, 'rename')
+    const groups = await deps.listProjectGroups()
+    return boundedStateResponse({ ok: true, title: cleanTitle, state: updated, groups })
+  }
+
   function revalidateRemoteInBackground(
     binding: RemoteBinding,
     isStillCurrent: () => boolean,
@@ -366,7 +399,7 @@ export function createTransportController(deps: TransportControllerDeps) {
 
   return {
     syncRemoteBinding, scheduleRemotePoll, stopRemotePoll, revalidateRemoteInBackground,
-    sendMessage, resolveDecision, disband, disbandCommand, openMainTab,
+    sendMessage, resolveDecision, disband, disbandCommand, openMainTab, renameGroup,
   }
 }
 

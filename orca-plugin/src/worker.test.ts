@@ -1075,6 +1075,72 @@ test('remote paired environment worktree resolves when workspace.list omits remo
   const siblingState = await mounted.request('group.getState', {})
   assert.equal(siblingState.group_id, 'mkt-1')
   assert.equal(sshCallsAfterWarm, 0)
+
+  // Regression: when only ONE local row is on branch `main`, a remote 2-segment ID on `main` (different path or different repo UUID at same path) must NOT be hijacked by local row!
+  const localMainId = `5049defe::${localWs}`
+  const remoteSamePathId = `439a0b57::${localWs}`
+  const remoteOtherPath = '/home/zhao/remote-only-app'
+  const remoteOtherId = `9999aaaa::${remoteOtherPath}`
+  const remoteOtherGroupDir = '/home/zhao/.local/state/dev-orchestration/groups/aaaa11112222'
+  await seedGroup(resolveGroupDir(localWs, { stateRoot })!, localWs)
+  host.respond('workspace.list', {
+    workspaces: [
+      { id: localMainId, kind: 'worktree', name: 'main', path: localWs, branch: 'main', hostId: 'local' },
+      { id: 'local_other', kind: 'worktree', name: 'feature', path: path.join(tempRoot, 'other'), branch: 'feature', hostId: 'local' },
+    ],
+    truncated: false,
+  })
+  main.setTestCliRunner(async (args) => {
+    if (args[0] === 'host' && args[1] === 'list') {
+      return {
+        ok: true, status: 'ok', stderr: '',
+        stdout: JSON.stringify({ ok: true, result: { hosts: [{ kind: 'local', id: 'local', name: 'this machine' }, { kind: 'environment', id: 'env-1', name: 'myUbuntu-1', platform: 'linux' }] } }),
+      }
+    }
+    if (args[0] === 'worktree' && args[1] === 'list' && args.includes('myUbuntu-1')) {
+      return {
+        ok: true, status: 'ok', stderr: '',
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worktrees: [
+              { id: remoteOtherId, instanceId: 'inst-2', identity: { key: 'wt2:local:inst-2' }, path: remoteOtherPath, branch: 'refs/heads/main', displayName: 'main' },
+              { id: remoteSamePathId, instanceId: 'inst-3', identity: { key: 'wt2:local:inst-3' }, path: localWs, branch: 'refs/heads/main', displayName: 'main' },
+            ],
+          },
+        }),
+      }
+    }
+    return { ok: false, status: 'failed', stdout: '', stderr: 'unexpected' }
+  })
+  main.setTestSshRunner(async (_target, _cmd, stdinJson) => {
+    const req = JSON.parse(stdinJson) as Record<string, unknown>
+    const ws = String(req.workspace_path || '')
+    const isOther = ws === remoteOtherPath
+    const gid = isOther ? 'remote-other-grp' : 'remote-samepath-grp'
+    const gdir = isOther ? remoteOtherGroupDir : '/home/zhao/.local/state/dev-orchestration/groups/bbbb33334444'
+    const evt = { v: 1, seq: 1, id: `evt_${gid}`, ts: 2000, type: 'group.init', data: { group_id: gid, title: gid, workspace_root: ws, lang: 'zh', risk: 'standard' } }
+    return {
+      ok: true, stderr: '',
+      stdout: JSON.stringify({
+        ok: true, canonicalRoot: ws, groupDir: gdir, sig: 's2', exists: true, changed: true,
+        eventsContent: `${JSON.stringify(evt)}\n`, avatarNames: [], remoteGroupKey: `${gdir}::${gid}::evt_${gid}`,
+        groupId: gid, initEventId: `evt_${gid}`,
+      }),
+    }
+  })
+
+  await mounted.emit('workspace.changed', {
+    context: { workspaceId: remoteOtherId, branch: 'main', displayName: 'main', terminals: [] },
+  })
+  const stOther = await mounted.request('group.getState', {})
+  assert.equal(stOther.group_id, 'remote-other-grp')
+
+  await mounted.emit('workspace.changed', {
+    context: { workspaceId: remoteSamePathId, branch: 'main', displayName: 'main', terminals: [] },
+  })
+  const stSamePath = await mounted.request('group.getState', {})
+  assert.equal(stSamePath.group_id, 'remote-samepath-grp')
 })
 
 test('a slow workspace.list from an older focus cannot publish over a newer focus', async () => {
@@ -1221,4 +1287,68 @@ test('truncated workspace.list and in-flight focus switch refuse stale workspace
   assert.equal(res.cleared, true)
   assert.equal(loadState(dirA).active, true)
   assert.equal(fs.existsSync(path.join(dirB, 'events.jsonl')), false)
+})
+
+test('boss @mention uses urgent --interrupt delivery, supports session_id addressing, and group.listGroups/renameGroup work on active & archived groups', async () => {
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-worker-interrupt-'))
+  const wsRoot = path.join(tempRoot, 'repo')
+  const stateRoot = path.join(tempRoot, 'state')
+  fs.mkdirSync(wsRoot, { recursive: true })
+  const groupDir = resolveGroupDir(wsRoot, { stateRoot })!
+  await appendEvent(groupDir, 'group.init', {
+    group_id: 'grp-live', title: '初始群名', goal: '验证插队与改名', phase: '并行实现', lang: 'zh', workspace_root: wsRoot,
+  })
+  await appendEvent(groupDir, 'member.upsert', { id: 'boss', role: 'boss', name: '老板' })
+  await appendEvent(groupDir, 'member.upsert', { id: 'owner', role: 'coordinator', name: '林深', session_id: 'sess-coord-01', duty: '主控统筹' })
+  await appendEvent(groupDir, 'member.upsert', { id: 'w1', role: 'worker', name: '夏禾', dispatch_id: 'ctx_w1', duty: '后端实现' })
+
+  const archivedDir = path.join(groupDir, 'archive', '1700000000-past')
+  await appendEvent(archivedDir, 'group.init', { group_id: 'grp-past', title: '过去群', goal: '历史记录', lang: 'zh', workspace_root: wsRoot })
+  await appendEvent(archivedDir, 'member.upsert', { id: 'owner', role: 'coordinator', name: '林深' })
+  await appendEvent(archivedDir, 'group.disband', { by: 'boss', reason: '完成' })
+
+  const host = makeHost(wsRoot, stateRoot)
+  worker = await mountWorker(main, { host })
+
+  const cliCalls: string[][] = []
+  main.setTestCliRunner(async (args) => {
+    cliCalls.push(args)
+    return cliOk
+  })
+
+  // 1. Boss @mentions worker -> delivers with --interrupt --priority urgent, receipt says 插队直达
+  const sentWorker = (await worker.request('group.sendMessage', { text: '@夏禾 立刻回报当前状态' })) as SendMessageOutput
+  const workerCall = cliCalls.find((c) => c.includes('dispatch:ctx_w1'))
+  assert.ok(workerCall, 'expected worker dispatch delivery')
+  assert.ok(workerCall.includes('--interrupt'))
+  assert.ok(workerCall.includes('--priority') && workerCall.includes('urgent'))
+  assert.ok(sentWorker.receipts.some((r) => r.detail.includes('插队直达')))
+
+  // 2. Boss @mentions Coordinator with session_id (no dispatch_id) -> routes to orca_session_id:sess-coord-01 with --interrupt!
+  cliCalls.length = 0
+  await worker.request('group.sendMessage', { text: '@林深 立刻确认一下范围' })
+  const coordCall = cliCalls.find((c) => c.includes('orca_session_id:sess-coord-01'))
+  assert.ok(coordCall, 'expected coordinator session_id delivery')
+  assert.ok(coordCall.includes('--interrupt'))
+
+  // 3. group.listGroups discovers both live and archived project groups
+  const listed = (await worker.request('group.listGroups', {})) as { ok: boolean; groups: Array<{ group_id: string; title: string; groupDir: string; groupKey: string }> }
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.groups.map((g) => g.group_id), ['grp-live', 'grp-past'])
+
+  // 4. group.renameGroup renames both the active group and the archived sub-group cleanly
+  const renamedLive = (await worker.request('group.renameGroup', { title: '重命名后的活跃群' })) as { ok: boolean; title: string; state: { title: string } }
+  assert.equal(renamedLive.ok, true)
+  assert.equal(renamedLive.state.title, '重命名后的活跃群')
+
+  const pastMeta = listed.groups[1]
+  const renamedPast = (await worker.request('group.renameGroup', {
+    title: '重命名后的历史群',
+    groupDir: pastMeta.groupDir,
+    expectedGroupKey: pastMeta.groupKey,
+  })) as { ok: boolean; state: { title: string }; groups: Array<{ group_id: string; title: string }> }
+  assert.equal(renamedPast.ok, true)
+  assert.equal(renamedPast.state.title, '重命名后的历史群')
+  assert.equal(renamedPast.groups.find((g) => g.group_id === 'grp-past')?.title, '重命名后的历史群')
+  assert.deepEqual(worker.refusals, [])
 })

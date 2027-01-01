@@ -42,17 +42,17 @@ INLINE_CODE_RE = re.compile(r"(`[^`]+`)")
 EXPORT_CSS = """\
 * { box-sizing: border-box; margin: 0; padding: 0; }
 :root {
-  --bg: #f8f9fb; --surface: #ffffff; --fg: #18181b; --muted: #71717a;
-  --border: #e4e4e7; --subtle: #f4f4f5; --accent: #2563eb;
-  --bubble: #ffffff; --bubble-lead: #eff6ff; --bubble-boss: #fffbeb;
-  --mention-bg: rgba(37,99,235,0.10); --mention-fg: #1d4ed8;
+  --bg: #f0f2f6; --surface: #ffffff; --fg: #181c24; --muted: #647082;
+  --border: rgba(15,23,42,0.07); --subtle: rgba(15,23,42,0.045); --accent: #007aff;
+  --bubble: #ffffff; --bubble-lead: #e6f0fc; --bubble-boss: #007aff; --boss-fg: #ffffff;
+  --mention-bg: rgba(0,122,255,0.11); --mention-fg: #0062cc;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111215; --surface: #18191d; --fg: #f4f4f5; --muted: #9ca3af;
-    --border: #2a2c34; --subtle: #202229; --accent: #60a5fa;
-    --bubble: #23252d; --bubble-lead: #1d283a; --bubble-boss: #342615;
-    --mention-bg: rgba(96,165,250,0.16); --mention-fg: #93c5fd;
+    --bg: #111215; --surface: #1a1b1f; --fg: #f1f3f7; --muted: #939cab;
+    --border: rgba(255,255,255,0.09); --subtle: rgba(255,255,255,0.10); --accent: #409cff;
+    --bubble: #2c2e35; --bubble-lead: #253447; --bubble-boss: #0a84ff; --boss-fg: #ffffff;
+    --mention-bg: rgba(64,156,255,0.18); --mention-fg: #8ec5ff;
   }
 }
 body {
@@ -78,23 +78,43 @@ body {
 .stream { display: flex; flex-direction: column; gap: 14px; padding: 18px; background: var(--bg); }
 .sys { align-self: center; font-size: 11.5px; color: var(--muted); padding: 2px 10px; }
 .msg { display: flex; align-items: flex-start; gap: 10px; }
-.msg.boss { flex-direction: row-reverse; }
+.msg.right { flex-direction: row-reverse; }
 .av-wrap { position: relative; width: 38px; height: 38px; flex-shrink: 0; margin-bottom: 5px; }
 .av-img { width: 100%; height: 100%; border-radius: 10px; display: block; object-fit: cover; }
 .av-pill { position: absolute; bottom: -6px; left: 50%; transform: translateX(-50%); border: 1.5px solid var(--bg); border-radius: 999px; font-size: 9px; font-weight: 700; color: #fff; padding: 2px 5.5px; white-space: nowrap; }
-.r-boss { background: #d97706; } .r-owner { background: #2563eb; } .r-advisor { background: #7c3aed; } .r-worker { background: #059669; } .r-auditor { background: #0284c7; }
+.r-boss { background: #2563eb; } .r-owner { background: #4f46e5; } .r-advisor { background: #7c3aed; } .r-worker { background: #059669; } .r-auditor { background: #0284c7; }
 .msg-body { max-width: 78%; display: flex; flex-direction: column; gap: 4px; }
-.msg.boss .msg-body { align-items: flex-end; }
+.msg.right .msg-body { align-items: flex-end; }
 .sender { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-.msg.boss .sender { flex-direction: row-reverse; }
+.msg.right .sender { flex-direction: row-reverse; }
 .sender-name { font-weight: 650; color: var(--fg); }
 .ts { font-size: 10.5px; opacity: 0.72; }
 .agent-logo { width: 13px; height: 13px; display: inline-block; vertical-align: middle; }
 .bubble { padding: 10px 14px; border-radius: 4px 14px 14px 14px; background: var(--bubble); border: 1px solid var(--border); word-break: break-word; }
+.msg.right .bubble { border-radius: 14px 4px 14px 14px; }
 .msg.coordinator .bubble { background: var(--bubble-lead); }
-.msg.boss .bubble { border-radius: 14px 4px 14px 14px; background: var(--bubble-boss); }
+.msg.boss .bubble { background: var(--bubble-boss); color: var(--boss-fg); }
+.msg.boss .bubble .mention, .msg.boss .bubble code { background: rgba(255,255,255,0.22); color: #ffffff; }
+.bubble p { margin: 0 0 6px; } .bubble p:last-child { margin-bottom: 0; }
+.bubble .md-h { font-weight: 700; margin: 7px 0 3px; }
+.bubble .md-ul { padding-left: 18px; margin: 4px 0; }
+.bubble .md-q { border-left: 2.5px solid var(--accent); padding: 3px 9px; margin: 5px 0; color: var(--muted); }
+.bubble .md-pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--subtle); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.bubble .md-pre code { background: none; padding: 0; }
 .bubble code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 1px 5px; border-radius: 4px; background: rgba(127,127,127,.14); }
-.mention { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--mention-bg); color: var(--mention-fg); font-weight: 600; }
+.mention { display: inline-block; padding: 0 5px; border-radius: 5px; background: var(--mention-bg); color: var(--mention-fg); font-weight: 600; }
+.mention.r-owner { background: rgba(79,70,229,0.12); color: #4f46e5; }
+.mention.r-advisor { background: rgba(124,58,237,0.12); color: #7c3aed; }
+.mention.r-worker { background: rgba(5,150,105,0.12); color: #059669; }
+.mention.r-auditor { background: rgba(2,132,199,0.12); color: #0284c7; }
+.mention.r-boss { background: rgba(217,119,6,0.12); color: #b45309; }
+@media (prefers-color-scheme: dark) {
+  .mention.r-owner { background: rgba(129,140,248,0.16); color: #a5b4fc; }
+  .mention.r-advisor { background: rgba(167,139,250,0.15); color: #c4b5fd; }
+  .mention.r-worker { background: rgba(52,211,153,0.14); color: #34d399; }
+  .mention.r-auditor { background: rgba(56,189,248,0.14); color: #7dd3fc; }
+  .mention.r-boss { background: rgba(245,158,11,0.15); color: #fbbf24; }
+}
 .rationale { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); font-size: 12px; color: var(--muted); }
 .rationale summary { cursor: pointer; font-weight: 550; }
 .rationale ul, .subcard ul { padding-left: 16px; margin-top: 4px; }
@@ -166,10 +186,11 @@ def _normalize_rationale(raw, lang):
     return None, []
 
 
-def format_rich_html(text, members_by_id):
-    """Escape HTML, expand {id}/@{id}, preserve '@' mentions as styled chips (ignoring emails), and format `code`."""
+def _inline_rich_html(text, members_by_id):
+    """Escape HTML, expand {id}/@{id}, preserve '@' mentions as styled chips (ignoring emails), and format inline Markdown."""
     expanded = gs.expand_member_refs(text, members_by_id)
-    names = sorted({m["name"] for m in (members_by_id or {}).values() if m.get("name")}, key=len, reverse=True)
+    name_to_css = {m["name"]: ROLE_META.get(m.get("role"), ROLE_META["worker"])["css"] for m in (members_by_id or {}).values() if m.get("name")}
+    names = sorted(name_to_css.keys(), key=len, reverse=True)
     mention_pat = (
         re.compile(
             r"(?<![A-Za-z0-9._%+-])@("
@@ -180,18 +201,31 @@ def format_rich_html(text, members_by_id):
         else None
     )
 
+    def _style_escaped(escaped):
+        escaped = re.sub(r"\*\*\*([^*\n]+?)\*\*\*", r"<strong><em>\1</em></strong>", escaped)
+        escaped = re.sub(r"\*\*([^*\n]+?)\*\*", r"<strong>\1</strong>", escaped)
+        escaped = re.sub(r"~~([^~\n]+?)~~", r"<del>\1</del>", escaped)
+        escaped = re.sub(r"(^|[^\w*])\*([^*\n]+?)\*(?=[^\w*]|$)", r"\1<em>\2</em>", escaped)
+        return escaped
+
     def _render_mentions(seg):
         if not mention_pat:
-            return html.escape(seg)
+            return _style_escaped(html.escape(seg))
+        slots = []
         out, pos = [], 0
         for m in mention_pat.finditer(seg):
             if m.start() > pos:
                 out.append(html.escape(seg[pos : m.start()]))
-            out.append(f'<span class="mention">@{html.escape(m.group(1))}</span>')
+            key = f"\x00M{len(slots)}\x00"
+            rcss = name_to_css.get(m.group(1), "")
+            cls = f"mention {rcss}".strip()
+            slots.append(f'<span class="{cls}">@{html.escape(m.group(1))}</span>')
+            out.append(key)
             pos = m.end()
         if pos < len(seg):
             out.append(html.escape(seg[pos:]))
-        return "".join(out)
+        styled = _style_escaped("".join(out))
+        return re.sub(r"\x00M(\d+)\x00", lambda m: slots[int(m.group(1))], styled)
 
     def _render_plain(seg):
         out, pos = [], 0
@@ -212,7 +246,68 @@ def format_rich_html(text, members_by_id):
         last = m.end()
     if last < len(expanded):
         parts.append(_render_plain(expanded[last:]))
-    return "".join(parts).replace("\n", "<br>")
+    return "".join(parts)
+
+
+def format_rich_html(text, members_by_id):
+    """Render block + inline Markdown safely with @mention preservation."""
+    lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks = []
+    i = 0
+    while i < len(lines):
+        trimmed = lines[i].strip()
+        if not trimmed:
+            i += 1
+            continue
+        if re.match(r"^```[A-Za-z0-9_.+-]*\s*$", trimmed):
+            code_lines = []
+            i += 1
+            while i < len(lines) and not re.match(r"^```\s*$", lines[i].strip()):
+                code_lines.append(lines[i])
+                i += 1
+            if i < len(lines):
+                i += 1
+            blocks.append(f'<pre class="md-pre"><code>{html.escape(chr(10).join(code_lines))}</code></pre>')
+            continue
+        hm = re.match(r"^(#{1,4})\s+(.+?)\s*#*\s*$", trimmed)
+        if hm:
+            blocks.append(f'<div class="md-h">{_inline_rich_html(hm.group(2), members_by_id)}</div>')
+            i += 1
+            continue
+        if re.match(r"^>\s?", trimmed):
+            qs = []
+            while i < len(lines) and re.match(r"^>\s?", lines[i].strip()):
+                qs.append(re.sub(r"^>\s?", "", lines[i].strip()))
+                i += 1
+            blocks.append('<blockquote class="md-q">' + "<br>".join(_inline_rich_html(q, members_by_id) for q in qs) + "</blockquote>")
+            continue
+        if re.match(r"^[-*+]\s+", trimmed):
+            items = []
+            while i < len(lines) and re.match(r"^[-*+]\s+", lines[i].strip()):
+                item_txt = re.sub(r"^[-*+]\s+", "", lines[i].strip())
+                items.append(f"<li>{_inline_rich_html(item_txt, members_by_id)}</li>")
+                i += 1
+            blocks.append(f'<ul class="md-ul">{"".join(items)}</ul>')
+            continue
+        if re.match(r"^\d+\.\s+", trimmed):
+            items = []
+            while i < len(lines) and re.match(r"^\d+\.\s+", lines[i].strip()):
+                item_txt = re.sub(r"^\d+\.\s+", "", lines[i].strip())
+                items.append(f"<li>{_inline_rich_html(item_txt, members_by_id)}</li>")
+                i += 1
+            blocks.append(f'<ol class="md-ul">{"".join(items)}</ol>')
+            continue
+        ps = []
+        while i < len(lines) and lines[i].strip() and not re.match(r"^(?:```|#{1,4}\s|>\s?|[-*+]\s|\d+\.\s)", lines[i].strip()):
+            ps.append(lines[i])
+            i += 1
+        if not ps:
+            ps.append(lines[i])
+            i += 1
+        blocks.append("<p>" + "<br>".join(_inline_rich_html(p, members_by_id) for p in ps) + "</p>")
+    if len(blocks) == 1 and blocks[0].startswith("<p>") and blocks[0].endswith("</p>"):
+        return blocks[0][3:-4]
+    return "".join(blocks)
 
 
 def render_standalone_html(state, *, group_dir=None):
@@ -260,7 +355,7 @@ def render_standalone_html(state, *, group_dir=None):
         }
         role = sender["role"]
         rm = ROLE_META[role]
-        msg_cls = f"msg {role}" if role in ("boss", "coordinator") else "msg"
+        msg_cls = f"msg {role} right" if role in ("boss", "coordinator") else "msg"
         av_uri = avatar_uris.get(sender["id"], "")
         av_img = f'<img class="av-img" src="{av_uri}" alt="{html.escape(rm[lang])}">' if av_uri else ""
         logo_html = "" if role == "boss" else _inline_agent_logo(sender.get("agent"))
@@ -326,13 +421,19 @@ def render_standalone_html(state, *, group_dir=None):
             f'</div></div>'
         )
 
-    goal = state.get("goal") or ""
-    acceptance = state.get("acceptance") or ""
     pinned_rows = []
-    if goal:
-        pinned_rows.append(f'<div><strong>{"目标：" if is_zh else "Goal: "}</strong>{html.escape(goal)}</div>')
-    if acceptance:
-        pinned_rows.append(f'<div><strong>{"验收：" if is_zh else "Acceptance: "}</strong>{html.escape(acceptance)}</div>')
+    if state.get("phase"):
+        pinned_rows.append(f'<div><strong>{"当前阶段：" if is_zh else "Phase: "}</strong>{html.escape(state["phase"])}</div>')
+    if state.get("background"):
+        pinned_rows.append(f'<div><strong>{"背景：" if is_zh else "Background: "}</strong>{html.escape(state["background"])}</div>')
+    if state.get("goal"):
+        pinned_rows.append(f'<div><strong>{"目标：" if is_zh else "Goal: "}</strong>{html.escape(state["goal"])}</div>')
+    if state.get("scope"):
+        pinned_rows.append(f'<div><strong>{"范围：" if is_zh else "Scope: "}</strong>{html.escape(state["scope"])}</div>')
+    if state.get("acceptance"):
+        pinned_rows.append(f'<div><strong>{"验收：" if is_zh else "Acceptance: "}</strong>{html.escape(state["acceptance"])}</div>')
+    if state.get("summary"):
+        pinned_rows.append(f'<div><strong>{"最新进展：" if is_zh else "Progress: "}</strong>{html.escape(state["summary"])}</div>')
     pinned_html = f'<div class="pinned">{"".join(pinned_rows)}</div>' if pinned_rows else ""
 
     risk_lbl = f"风险 · {risk_info['zh']}" if is_zh else f"Risk · {risk_info['en']}"
@@ -373,10 +474,18 @@ def render_markdown(state):
         else f"> **📌 Pinned · {title}** (Risk: {risk_info['en']})"
     ]
     bits = []
+    if state.get("phase"):
+        bits.append(f"**{'阶段' if is_zh else 'Phase'}**{colon}{state['phase']}")
+    if state.get("background"):
+        bits.append(f"**{'背景' if is_zh else 'Background'}**{colon}{state['background']}")
     if state.get("goal"):
         bits.append(f"**{'目标' if is_zh else 'Goal'}**{colon}{state['goal']}")
+    if state.get("scope"):
+        bits.append(f"**{'范围' if is_zh else 'Scope'}**{colon}{state['scope']}")
     if state.get("acceptance"):
         bits.append(f"**{'验收' if is_zh else 'Acceptance'}**{colon}{state['acceptance']}")
+    if state.get("summary"):
+        bits.append(f"**{'进展' if is_zh else 'Summary'}**{colon}{state['summary']}")
     if bits:
         lines.append("> " + (" ｜ " if is_zh else " | ").join(bits))
     lines.append("")

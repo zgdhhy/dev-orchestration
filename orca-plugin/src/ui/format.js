@@ -15,12 +15,9 @@
     return `<svg class="${cls || 'gc-ico'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`
   }
 
-  const SEARCH_PATH = '<circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>'
   const AT_SIGN_PATH = '<circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"></path>'
 
   const ICONS = {
-    search: svgWrap(SEARCH_PATH),
-    searchSm: svgWrap(SEARCH_PATH, 'gc-ico-sm'),
     users: svgWrap('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>'),
     maximize: svgWrap('<polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line>'),
     ellipsis: svgWrap('<circle cx="12" cy="12" r="1.25" fill="currentColor"></circle><circle cx="19" cy="12" r="1.25" fill="currentColor"></circle><circle cx="5" cy="12" r="1.25" fill="currentColor"></circle>'),
@@ -41,7 +38,9 @@
     atSignSm: svgWrap(AT_SIGN_PATH, 'gc-ico-sm'),
     arrowDown: svgWrap('<path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path>', 'gc-ico-sm'),
     arrowUp: svgWrap('<path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path>'),
-    messageSquare: svgWrap('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>'),
+    messageSquare: svgWrap('<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"></path><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"></path>'),
+    groupsList: svgWrap('<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"></path><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"></path>'),
+    chevronLeft: svgWrap('<path d="m15 18-6-6 6-6"></path>'),
     alertTriangle: svgWrap('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line>'),
   }
 
@@ -149,15 +148,37 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
   }
 
+  function setTip(el, text) {
+    if (!el) return
+    const clean = String(text || '').trim()
+    if (el.hasAttribute('title')) el.removeAttribute('title')
+    if (clean) el.setAttribute('data-tip', clean)
+    else el.removeAttribute('data-tip')
+  }
+
+  function fmtGroupTime(ts, zh) {
+    if (!ts) return ''
+    const d = new Date(ts)
+    if (Number.isNaN(d.getTime())) return ''
+    const now = new Date()
+    if (isSameCalendarDay(ts, now.getTime())) return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    if (isSameCalendarDay(ts, yesterday.getTime())) return zh ? '昨天' : 'Yest'
+    if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}/${d.getDate()}`
+    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+  }
+
   Object.assign(UI, {
     ROLE_META,
     ICONS,
     esc,
+    setTip,
     renderAgentIconHtml,
     renderSenderSpecHtml,
     pad2,
     fmtTimeShort,
     fmtTimeFull,
+    fmtGroupTime,
     isSameCalendarDay,
     formatBytes,
   })

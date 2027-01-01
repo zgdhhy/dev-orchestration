@@ -23,9 +23,6 @@
   function bindScroll(ctx) {
     const { dom, orca, root, surface } = ctx
 
-    // =========================================================================
-    // Editor ViewState Persistence (Scroll Anchor + Open Details <= 16,384 chars)
-    // =========================================================================
     function restoreEditorViewStateIfAvailable(gk) {
       if (surface !== 'editor' || !orca || !orca.document || !('getViewState' in orca.document)) return null
       try {
@@ -62,9 +59,6 @@
       }
     }
 
-    // =========================================================================
-    // Scroll Anchoring, Jump Pill & Honest Visibility-Gated markRead
-    // =========================================================================
     function getDistanceFromBottom() {
       return Math.max(0, dom.stream.scrollHeight - dom.stream.scrollTop - dom.stream.clientHeight)
     }
@@ -108,11 +102,6 @@
     }
 
     function captureScrollIntent() {
-      if (ctx.resetFilterScroll) return { kind: 'top' }
-      if (ctx.isFiltering()) {
-        const topAnchor = computeCurrentTopAnchor()
-        return topAnchor ? { kind: 'anchor', ...topAnchor } : { kind: 'keep', scrollTop: dom.stream.scrollTop }
-      }
       if (ctx.followBottom && isAtBottom() && !hasActiveStreamSelection()) {
         return { kind: 'bottom' }
       }
@@ -121,12 +110,6 @@
     }
 
     function applyScrollIntent(intent, didMutate) {
-      if (ctx.resetFilterScroll) {
-        ctx.resetFilterScroll = false
-        dom.stream.scrollTop = 0
-        syncJumpPill()
-        return
-      }
       if (!didMutate || !intent) {
         syncJumpPill()
         return
@@ -210,7 +193,7 @@
     function isGenuinelyVisibleForRead() {
       if (!ctx.hasActiveGroup() || !ctx.currentGroupKey || !ctx.state) return false
       if (!isPanelActuallyVisible()) return false
-      if (ctx.modalOpen || ctx.isFiltering()) return false
+      if (ctx.modalOpen) return false
       const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : false
       if (!hasFocus && !ctx.trustedInteracted) return false
       return isAtBottom()
@@ -237,7 +220,7 @@
       if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') return
       if (!Number.isSafeInteger(seq) || seq < 0) return
       if (!isPanelActuallyVisible()) return
-      const targetGroupDir = (surface === 'editor' ? ctx.explicitGroupDir : (ctx.state && ctx.state.group_dir)) || undefined
+      const targetGroupDir = ctx.getEffectiveGroupDir() || (ctx.state && ctx.state.group_dir) || undefined
       ctx.markReadInFlightSeq = seq
       pluginRequest('group.markRead', { seq, groupKey: gk, groupDir: targetGroupDir })
         .then(() => {
@@ -263,7 +246,6 @@
       if (!ctx.hasActiveGroup() || !ctx.currentGroupKey || !ctx.state) return
       if (!isPanelActuallyVisible()) return
       if (!forceFromUserJump && !isGenuinelyVisibleForRead()) return
-      if (ctx.isFiltering()) return
 
       if (ctx.unseenMessageIds.size > 0) {
         ctx.unseenMessageIds.clear()

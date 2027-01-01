@@ -22,9 +22,6 @@
   function bindExportOverlays(ctx) {
     const { dom, orca, surface } = ctx
 
-    // =========================================================================
-    // Gesture-Safe Export Pre-Fetch & Synchronous files.saveAs
-    // =========================================================================
     function getExportCacheKey(gk, rev, format) {
       return `${gk}::${rev}::${format}`
     }
@@ -50,7 +47,7 @@
       if (ctx.exportCache.has(exactKey)) return Promise.resolve(ctx.exportCache.get(exactKey))
       if (ctx.exportInFlight.has(exactKey)) return ctx.exportInFlight.get(exactKey)
 
-      const reqGroupDir = surface === 'editor' ? ctx.explicitGroupDir || undefined : undefined
+      const reqGroupDir = ctx.getEffectiveGroupDir()
       const MAX_EXPORT_RETRIES = 2
 
       const task = (async () => {
@@ -252,9 +249,6 @@
         })
     }
 
-    // =========================================================================
-    // Overflow Menu & Disband Modal (Safe Defaults & Focus Trap)
-    // =========================================================================
     function openMoreMenu() {
       if (!ctx.hasActiveGroup()) return
       ctx.hideMentionPopup()
@@ -359,12 +353,20 @@
           clearState,
           confirmed: true,
           expectedGroupKey: reqGroupKey,
-          groupDir: surface === 'editor' ? ctx.explicitGroupDir || undefined : undefined,
+          groupDir: ctx.getEffectiveGroupDir(),
         })
         if (ctx.currentGroupKey === reqGroupKey && ctx.groupEpoch === reqEpoch) {
           closeDisbandModal(false)
+          ctx.selectedGroupDir = null
+          if (ctx.drawerOpen) {
+            ctx.drawerOpen = false
+            ctx.syncDrawerVisibility()
+          }
           if (res && res.state) ctx.applyState(res.state)
           else await ctx.fetchStateNow(false)
+          ctx.groupsPaneOpen = true
+          ctx.syncGroupsPaneVisibility()
+          void ctx.fetchProjectGroups(true)
           const zh = ctx.isZhLang()
           ctx.showToast(zh ? '项目群已解散' : 'Project group disbanded')
         }

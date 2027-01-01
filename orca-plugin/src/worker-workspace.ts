@@ -11,7 +11,7 @@ import {
 import type { RouterDeps } from './router'
 import {
   canonicalWorkspaceRoot, canonicalWorkspaceRootAsync, defaultStateRoot, EVENTS_FILENAME,
-  loadState, readWorkspacePointer, safeRealpath,
+  isSubGroupDir, loadState, readWorkspacePointer, safeRealpath,
 } from './store'
 
 export interface WorkspaceRow {
@@ -85,14 +85,24 @@ export function extractRepoCacheKey(workspaceId: string): string | null {
   return !clean || clean.includes('/') || clean.includes('\\') ? null : `repo:${clean}`
 }
 
-export function matchRowByContext(workspaces: WorkspaceRow[], context: WorkspaceContext | null): WorkspaceRow | null {
+export function matchRowByContext(workspaces: WorkspaceRow[], context: WorkspaceContext | null, workspaceId?: string): WorkspaceRow | null {
   if (!context) return null
   const dname = (context.displayName || '').trim(), br = normalizeBranchName(context.branch)
   if (!dname && !br) return null
-  const candidates = workspaces.filter((row) => (
-    (!dname || row.name === dname || path.basename(row.path) === dname)
-    && (!br || normalizeBranchName(row.branch) === br)
-  ))
+  const { tailPath } = workspaceId ? extractIdTailPath(workspaceId) : { tailPath: null }
+  const idRepoKey = workspaceId ? extractRepoCacheKey(workspaceId) : null
+  const resolvedTail = tailPath ? safeRealpath(tailPath) : null
+  const candidates = workspaces.filter((row) => {
+    if (tailPath && row.path !== tailPath && (!isLocalRow(row) || safeRealpath(row.path) !== resolvedTail)) {
+      return false
+    }
+    const rowRepoKey = extractRepoCacheKey(row.id)
+    if (idRepoKey && rowRepoKey && idRepoKey !== rowRepoKey) {
+      return false
+    }
+    return (!dname || row.name === dname || path.basename(row.path) === dname)
+      && (!br || normalizeBranchName(row.branch) === br)
+  })
   return candidates.length === 1 ? candidates[0] : null
 }
 
@@ -132,8 +142,14 @@ export function createWorkspaceResolver(deps: WorkspaceResolverDeps) {
     if (suffix.length) return suffix
     const { hostPrefix, tailPath } = extractIdTailPath(workspaceId)
     if (!tailPath) return []
+    const idRepoKey = extractRepoCacheKey(workspaceId)
     const resolved = safeRealpath(tailPath)
-    const byPath = workspaces.filter((row) => row.path === tailPath || (isLocalRow(row) && safeRealpath(row.path) === resolved))
+    const byPath = workspaces.filter((row) => {
+      if (row.path !== tailPath && !(isLocalRow(row) && safeRealpath(row.path) === resolved)) return false
+      const rowRepoKey = extractRepoCacheKey(row.id)
+      if (idRepoKey && rowRepoKey && idRepoKey !== rowRepoKey) return false
+      return true
+    })
     if (hostPrefix && byPath.length > 1) {
       const scoped = byPath.filter((row) => hostPrefixMatchesRow(hostPrefix, row))
       if (scoped.length) return scoped
@@ -203,11 +219,13 @@ export function createWorkspaceResolver(deps: WorkspaceResolverDeps) {
     const envs = (await getHostList(forceRefresh)).filter((h) => h.kind === 'environment')
     if (!isCurrent() || !envs.length) return null
     const { tailPath } = extractIdTailPath(workspaceId), now = Date.now()
+    let usedCache = false
     const perEnv = await Promise.all(envs.map(async (env): Promise<WorkspaceRow[]> => {
       try {
         const cached = pairedEnvWorktreesCache.get(env.name)
         let wts: Array<Record<string, unknown>>
         if (!forceRefresh && cached && now - cached.at < HOST_LIST_TTL_MS) {
+          usedCache = true
           wts = cached.rows
         } else {
           const res = await deps.getCliRunner()(['worktree', 'list', '--environment', env.name, '--json'])
@@ -231,7 +249,10 @@ export function createWorkspaceResolver(deps: WorkspaceResolverDeps) {
     }))
     if (!isCurrent()) return null
     const matches = perEnv.flat()
-    return matches.length === 1 ? matches[0] : matches.length > 1 ? matchRowByContext(matches, context) : null
+    if (matches.length === 0 && usedCache && !forceRefresh) {
+      return matchPairedEnvironmentWorktree(workspaceId, context, isCurrent, true)
+    }
+    return matches.length === 1 ? matches[0] : matches.length > 1 ? matchRowByContext(matches, context, workspaceId) : null
   }
 
   async function resolveFocusedWorkspace(
@@ -253,8 +274,8 @@ export function createWorkspaceResolver(deps: WorkspaceResolverDeps) {
     if (matches.length === 0) {
       match = await matchRowByTerminals(rows, context, isCurrent)
       if (!isCurrent()) return null
-      if (!match) match = matchRowByContext(rows, context)
       if (!match) { match = await matchPairedEnvironmentWorktree(workspaceId, context, isCurrent, forceRefresh); if (!isCurrent()) return null }
+      if (!match) match = matchRowByContext(rows, context, workspaceId)
     }
     if (!match) {
       const error = matches.length > 1
@@ -329,6 +350,11 @@ export function createWorkspaceResolver(deps: WorkspaceResolverDeps) {
         : workspaceMatches(state, active.canonicalRepoRoot) ? [...new Set([active.workspacePath!, active.canonicalRepoRoot!])] : []
       if (!remote) deps.watchGroupDir(gdir)
       return { gdir, state, workspacePaths, remote }
+    }
+    // Direct non-symlink sub-groups (archive/rooms) under the focused project's state root are trusted.
+    if (active.groupDir && isSubGroupDir(active.groupDir, gdir)) {
+      const state = deps.loadStateCached(gdir)
+      return { gdir, state, workspacePaths: [], remote: null }
     }
     const candidates = new Set<string>(active.localWorkspaceRows.map((row) => row.path))
     if (active.workspacePath) candidates.add(active.workspacePath)

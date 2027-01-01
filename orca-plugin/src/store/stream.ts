@@ -24,8 +24,10 @@ export interface StreamEvent {
 }
 
 /** Event types that are forbidden once a group has been disbanded (read-only). */
-const WRITE_EVENT_TYPES = new Set(['msg.post', 'decision.open', 'decision.resolve', 'member.upsert'])
+const WRITE_EVENT_TYPES = new Set(['msg.post', 'decision.open', 'decision.resolve', 'member.upsert', 'group.update'])
 const DEFERRED_EVENT_TYPES = new Set(['decision.gate_sync', 'delivery.receipt'])
+/** Metadata-only event types allowed on both active and disbanded groups (still require an existing group). */
+const METADATA_EVENT_TYPES = new Set(['group.rename'])
 
 export function readEvents(groupDir: string, since = 0): StreamEvent[] {
   const filePath = path.join(groupDir, EVENTS_FILENAME)
@@ -133,7 +135,7 @@ function appendEventLocked(groupDir: string, type: string, data: Record<string, 
     throw new Error(`events.jsonl ends with an invalid or truncated JSON line; refusing to append (${filePath})`)
   }
 
-  if (DEFERRED_EVENT_TYPES.has(type) && (!scan.groupId || !scan.initEventId)) {
+  if ((DEFERRED_EVENT_TYPES.has(type) || METADATA_EVENT_TYPES.has(type)) && (!scan.groupId || !scan.initEventId)) {
     throw new GroupClosedError(`Refusing to append '${type}': the group is missing`)
   }
   const currentKey = verifyGroupKey(groupDir, scan, opts?.expectedGroupKey)
@@ -279,6 +281,22 @@ async function closeGroup(
 
 export async function disbandGroup(groupDir: string, expectedGroupKey: string, options: DisbandOptions): Promise<void> {
   await closeGroup(groupDir, expectedGroupKey, null, options)
+}
+
+/** Rename a group (active or disbanded) atomically under the exclusive group lock. */
+export async function renameGroup(
+  groupDir: string,
+  title: string,
+  opts?: { expectedGroupKey?: string; by?: string },
+): Promise<AppendResult> {
+  const cleanTitle = String(title || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+  if (!cleanTitle) throw new Error('Group title cannot be empty.')
+  return appendEvent(
+    groupDir,
+    'group.rename',
+    { title: cleanTitle, by: opts?.by || 'boss' },
+    { expectedGroupKey: opts?.expectedGroupKey },
+  )
 }
 
 /** Verify the captured instance and preflight every file under the exclusive group lock. */

@@ -42,7 +42,7 @@ EMAIL_RE = re.compile(
 )
 MEMBER_FIELDS = (
     "name", "agent", "model", "effort", "worktree",
-    "dispatch_id", "session_id", "terminal_id", "status", "tag", "avatar",
+    "dispatch_id", "session_id", "terminal_id", "status", "tag", "duty", "avatar",
 )
 
 
@@ -171,14 +171,18 @@ def extract_mentions(text, members_by_id):
     return found
 
 
+def _svg_visual_fingerprint(svg_text):
+    return re.sub(r"<title>[^<]*</title>", "", svg_text or "", count=1)
+
+
 def ensure_member_avatar(group_dir, group_id, member, *, lang="zh", avoid_names=None, style="mix", bg_mode="pastel", seed=None):
-    """Ensure a member has a stable short nickname (<=3 chars) and SVG avatar under <group_dir>/avatars/."""
+    """Ensure a member has a stable nickname and distinct SVG avatar under <group_dir>/avatars/."""
     avatars_dir = Path(group_dir) / "avatars"
     avatars_dir.mkdir(parents=True, exist_ok=True)
     prefix = f"gc-{SAFE_SLUG_RE.sub('-', str(group_id).strip().lower()).strip('-_')[:20] or 'group'}"
     mid = member["id"]
     role = member["role"]
-    raw_name = str(member.get("name") or "").strip()[:3]
+    raw_name = str(member.get("name") or "").strip()[:12]
 
     if role == "boss":
         name = raw_name or ("老板" if lang == "zh" else "Boss")
@@ -197,30 +201,55 @@ def ensure_member_avatar(group_dir, group_id, member, *, lang="zh", avoid_names=
         if not existing_name:
             rng = avatar_mod.random.Random(seed if seed is not None else int(hashlib.sha1(av_stem.encode("utf-8")).hexdigest()[:12], 16))
             existing_name = avatar_mod.pick_short_name(rng, lang=lang, avoid=avoid_names)
-        return existing_name[:3], av_file
+        return existing_name[:12] if raw_name else existing_name[:3], av_file
+
+    existing_stems = []
+    existing_fingerprints = set()
+    for p in sorted(avatars_dir.glob("*.svg")):
+        if p.name == av_file or not p.is_file():
+            continue
+        existing_stems.append(p.stem)
+        try:
+            existing_fingerprints.add(_svg_visual_fingerprint(p.read_text(encoding="utf-8")))
+        except OSError:
+            pass
 
     explicit = {av_stem: raw_name} if raw_name else {}
-    report = avatar_mod.generate_batch(
-        [av_stem],
-        out_dir=avatars_dir,
-        style=style,
-        seed=seed,
-        bg_mode=bg_mode,
-        lang=lang,
-        display_names=explicit,
-        copy_logos=True,
-        skip_existing=True,
-    )
-    av_rec = report["avatars"][0]
+    targets = existing_stems + [av_stem]
+    av_rec = None
+    for attempt in range(6):
+        attempt_seed = seed if (seed is not None and attempt == 0) else (None if seed is None else f"{seed}-{attempt}")
+        if attempt > 0 and dest.is_file():
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+        report = avatar_mod.generate_batch(
+            targets,
+            out_dir=avatars_dir,
+            style=style,
+            seed=attempt_seed,
+            bg_mode=bg_mode,
+            lang=lang,
+            display_names=explicit,
+            copy_logos=True,
+            skip_existing=True,
+        )
+        av_rec = report["avatars"][-1]
+        if not dest.is_file():
+            break
+        fp = _svg_visual_fingerprint(dest.read_text(encoding="utf-8"))
+        if fp not in existing_fingerprints:
+            break
+
     chosen = raw_name or av_rec["display_name"]
     if avoid_names and chosen in avoid_names and not raw_name:
         rng = avatar_mod.random.Random(secrets.randbits(64))
         chosen = avatar_mod.pick_short_name(rng, lang=lang, avoid=avoid_names)
-        # Update title tag in generated SVG so future reads stay consistent.
         svg_text = dest.read_text(encoding="utf-8")
         svg_text = re.sub(r"<title>[^<]*</title>", f"<title>{avatar_mod._xml_escape(chosen)}</title>", svg_text, count=1)
         dest.write_text(svg_text, encoding="utf-8")
-    return chosen[:3], av_rec["file"]
+    return (chosen[:12] if raw_name else chosen[:3]), av_rec["file"]
 
 
 def _iter_event_records(path):
@@ -293,8 +322,12 @@ def reduce_events(events, *, group_dir=None):
         "group_id": None,
         "title": "",
         "announcement_title": "",
+        "background": "",
         "goal": "",
+        "scope": "",
         "acceptance": "",
+        "phase": "",
+        "summary": "",
         "risk": "standard",
         "lang": "zh",
         "workspace_root": None,
@@ -331,10 +364,14 @@ def reduce_events(events, *, group_dir=None):
             state["group_id"] = data.get("group_id") or state["group_id"]
             state["title"] = str(data.get("title") or "")
             state["announcement_title"] = str(data.get("announcement_title") or "")
+            state["background"] = str(data.get("background") or "")
             state["goal"] = str(data.get("goal") or "")
+            state["scope"] = str(data.get("scope") or "")
             state["acceptance"] = str(data.get("acceptance") or "")
+            state["phase"] = str(data.get("phase") or "")
+            state["summary"] = str(data.get("summary") or "")
             state["risk"] = normalize_risk(data.get("risk"))
-            state["lang"] = detect_lang(data.get("lang"), state["title"], state["goal"], state["acceptance"])
+            state["lang"] = detect_lang(data.get("lang"), state["title"], state["goal"], state["background"], state["acceptance"])
             state["workspace_root"] = data.get("workspace_root") or state["workspace_root"]
             state["created_at"] = ts
             # Reset timeline cleanly if re-initialized on the same stream file.
@@ -346,6 +383,20 @@ def reduce_events(events, *, group_dir=None):
             worktrees_seen.clear()
             state["messages"] = []
             state["receipts"] = {}
+
+        elif etype == "group.rename":
+            next_title = str(data.get("title") or "").strip()
+            if next_title:
+                state["title"] = next_title
+
+        elif etype == "group.update":
+            if isinstance(data.get("title"), str) and data["title"].strip():
+                state["title"] = data["title"].strip()
+            for field in ("announcement_title", "background", "goal", "scope", "acceptance", "phase", "summary"):
+                if isinstance(data.get(field), str):
+                    state[field] = data[field].strip()
+            if data.get("risk"):
+                state["risk"] = normalize_risk(data["risk"])
 
         elif etype == "member.upsert":
             mid = str(data.get("id") or "").strip()
@@ -361,6 +412,8 @@ def reduce_events(events, *, group_dir=None):
             for key in MEMBER_FIELDS:
                 if key in data and data[key] is not None:
                     cur[key] = str(data[key]).strip()
+            if not cur.get("duty") and data.get("task"):
+                cur["duty"] = str(data["task"]).strip()
             if cur["dispatch_id"]:
                 dispatches_seen.add(cur["dispatch_id"])
             if cur["worktree"] and cur["worktree"] not in ("main", "current", "."):
@@ -545,6 +598,32 @@ def remove_workspace_pointer(workspace_root):
         pointer_path.unlink()
         return True
     return False
+
+
+def archive_existing_group(group_dir):
+    """Archive an existing primary group's events.jsonl + avatars into <group_dir>/archive/<ts>-<slug>/."""
+    gdir = Path(group_dir)
+    events_path = gdir / EVENTS_FILENAME
+    if not events_path.is_file():
+        return None
+    prev = load_state(gdir)
+    prev_id = prev.get("group_id") or "group"
+    slug = SAFE_SLUG_RE.sub("-", str(prev_id).strip().lower()).strip("-_")[:20] or "group"
+    ts_tag = str(int(prev.get("disbanded_at") or prev.get("created_at") or int(time.time() * 1000)))
+    dest = gdir / "archive" / f"{ts_tag}-{slug}-{secrets.token_hex(2)}"
+    dest.mkdir(parents=True, mode=0o700, exist_ok=True)
+    shutil.move(str(events_path), str(dest / EVENTS_FILENAME))
+    src_av = gdir / "avatars"
+    if src_av.is_dir():
+        dest_av = dest / "avatars"
+        dest_av.mkdir(parents=True, mode=0o700, exist_ok=True)
+        for m in prev.get("members") or []:
+            av_name = m.get("avatar")
+            if av_name:
+                av_file = src_av / Path(av_name).name
+                if av_file.is_file():
+                    shutil.copy2(str(av_file), str(dest_av / av_file.name))
+    return dest
 
 
 def clear_group_dir(group_dir):

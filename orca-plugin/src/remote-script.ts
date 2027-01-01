@@ -4,8 +4,9 @@ import base64, contextlib, fcntl, hashlib, json, os, pathlib, re, secrets, subpr
 
 EV = "events.jsonl"
 PTR = ".orca-group.json"
-WRITES = {"msg.post", "decision.open", "decision.resolve", "member.upsert"}
+WRITES = {"msg.post", "decision.open", "decision.resolve", "member.upsert", "group.update"}
 DEFERRED = {"decision.gate_sync", "delivery.receipt"}
+META = {"group.rename"}
 AV_RE = re.compile(r"^[A-Za-z0-9._-]+\\.svg$")
 SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 MAX_AV = 256 * 1024
@@ -131,7 +132,7 @@ def append_locked(gdir, etype, data, expected_key=None, cid=None):
     sc = scan(fp)
     if sc["tail_bad"]:
         raise RuntimeError("tail_truncated")
-    if etype in DEFERRED and (not sc["group_id"] or not sc["init_id"]):
+    if (etype in DEFERRED or etype in META) and (not sc["group_id"] or not sc["init_id"]):
         return {"ok": False, "closed": True, "error": "Group is missing"}
     cur_key = gkey(gdir, sc)
     if expected_key is not None and cur_key != expected_key:

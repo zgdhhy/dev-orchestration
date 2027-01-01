@@ -89,14 +89,25 @@ function findCoordinator(members: readonly GroupMember[]): GroupMember | undefin
   return members.find((m) => m.role === 'coordinator')
 }
 
-/** Normalize a member address: `run_*` -> `run:…`, `ctx_*` -> `dispatch:…`, keep explicit forms. */
+/** Normalize a member address: `run_*` -> `run:…`, `ctx_*` -> `dispatch:…`, `orca_session_id:…`, `term_…`. */
 function normalizeAddress(addr: string): string | null {
   const a = (addr || '').trim()
   if (!a) return null
-  if (a.startsWith('run:')) return a
-  if (a.startsWith('dispatch:')) return a
+  if (a.startsWith('run:') || a.startsWith('dispatch:') || a.startsWith('orca_session_id:')) return a
   if (/^run_/.test(a)) return `run:${a}`
   if (/^ctx_/.test(a)) return `dispatch:${a}`
+  if (/^term_/.test(a)) return a
+  return null
+}
+
+function resolveMemberAddress(target: GroupMember, state?: GroupStateSnapshot): string | null {
+  const fromDispatch = normalizeAddress(target.dispatch_id)
+  if (fromDispatch) return fromDispatch
+  const live = state?.presence?.[target.id]
+  const sid = (target.session_id || live?.sessionId || '').trim()
+  if (sid) return sid.startsWith('orca_session_id:') ? sid : `orca_session_id:${sid}`
+  const tid = (target.terminal_id || live?.terminalId || '').trim()
+  if (tid && /^term_/.test(tid)) return tid
   return null
 }
 
@@ -105,40 +116,71 @@ async function deliverToMember(
   payloadText: string,
   workspaceRoot: string | null,
   deps: RouterDeps,
-  environment = 'local'
-): Promise<{ ok: boolean; mode: DeliveryReceipt['mode']; status: DeliveryReceipt['status']; detail: string }> {
-  // Orchestration send only — never type into an agent's (possibly blocked/waiting) terminal.
-  const addr = normalizeAddress(target.dispatch_id)
+  environment = 'local',
+  opts?: { interrupt?: boolean; priority?: 'normal' | 'high' | 'urgent'; state?: GroupStateSnapshot }
+): Promise<{ ok: boolean; interrupted: boolean; mode: DeliveryReceipt['mode']; status: DeliveryReceipt['status']; detail: string }> {
+  // Orchestration send only — never type blindly into an agent's terminal.
+  const addr = resolveMemberAddress(target, opts?.state)
   if (!addr) {
     return {
       ok: false,
+      interrupted: false,
       mode: 'failed',
       status: 'failed',
-      detail: `@${target.name} 无有效编排地址，无法直达`,
+      detail: `@${target.name} 无有效编排/会话地址，无法直达`,
     }
   }
   const env = (environment || 'local').trim() || 'local'
-  const res = await deps.runOrcaCli(
-    [
-      'orchestration',
-      'send',
-      '--environment',
-      env,
-      '--to',
-      addr,
-      '--type',
-      'handoff',
-      '--subject',
-      `Project Group message for @${target.name}`,
-      '--body',
-      payloadText,
-      '--json',
-    ],
-    env === 'local' ? workspaceRoot || undefined : undefined
-  )
+  const cwd = env === 'local' ? workspaceRoot || undefined : undefined
+  const baseArgs = [
+    'orchestration',
+    'send',
+    '--environment',
+    env,
+    '--to',
+    addr,
+    '--type',
+    'handoff',
+    '--subject',
+    `Project Group message for @${target.name}`,
+    '--body',
+    payloadText,
+    '--json',
+  ]
+  if (opts?.priority && opts.priority !== 'normal') {
+    baseArgs.push('--priority', opts.priority)
+  }
+
+  // Boss @mention preemptive interrupt: pass `--interrupt` so Orca interrupts the target immediately
+  // instead of waiting for the next turn; only retry without `--interrupt` if an older CLI rejects the flag.
+  if (opts?.interrupt) {
+    const intRes = await deps.runOrcaCli([...baseArgs, '--interrupt'], cwd)
+    if (intRes.ok) {
+      return {
+        ok: true,
+        interrupted: true,
+        mode: 'orchestration',
+        status: 'delivered',
+        detail: `已插队直达 @${target.name}`,
+      }
+    }
+    const errText = `${intRes.stderr || ''} ${intRes.stdout || ''}`
+    if (!/unknown option|unrecognized|invalid option|unsupported.*interrupt|interrupt.*not supported/i.test(errText)) {
+      return {
+        ok: false,
+        interrupted: false,
+        mode: 'failed',
+        status: 'failed',
+        detail: `@${target.name} 编排队列投递失败`,
+      }
+    }
+  }
+
+  const res = await deps.runOrcaCli(baseArgs, cwd)
   if (res.ok) {
     return {
       ok: true,
+      interrupted: false,
       mode: 'orchestration',
       status: 'delivered',
       detail: `已通过编排队列直达 @${target.name}`,
@@ -146,6 +188,7 @@ async function deliverToMember(
   }
   return {
     ok: false,
+    interrupted: false,
     mode: 'failed',
     status: 'failed',
     detail: `@${target.name} 编排队列投递失败`,
@@ -164,7 +207,7 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
   const seenId = new Set<string>()
   const seenAddr = new Set<string>()
   const reserveAddress = (target: GroupMember): boolean => {
-    const address = normalizeAddress(target.dispatch_id)
+    const address = resolveMemberAddress(target, state)
     if (!address) return true
     if (seenAddr.has(address)) return false
     seenAddr.add(address)
@@ -209,8 +252,14 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
   if (mentionedTargets.length > 0) {
     const failed: GroupMember[] = []
     for (const target of mentionedTargets) {
-      const formatted = `[项目群消息 from 老板] ${text}`
-      const direct = await deliverToMember(target, formatted, state.workspace_root, deps, environment)
+      const formatted = isZh
+        ? `[老板紧急点名 - 请立即插队回复] 老板在项目群中点名了你（@${target.name}），请立即暂停当前步骤，先通过 group_post（或 group_chat.py say）直接在项目群回复老板，回复后再继续原任务：\n${text}`
+        : `[Boss Urgent @Mention - Reply Immediately] Boss mentioned you (@${target.name}) in the Project Group. Pause your current step, reply directly in the group via group_post (or group_chat.py say) first, then resume:\n${text}`
+      const direct = await deliverToMember(target, formatted, state.workspace_root, deps, environment, {
+        interrupt: true,
+        priority: 'urgent',
+        state,
+      })
       if (direct.ok) {
         await pushReceipt(target, direct.mode, 'delivered', direct.detail)
       } else {
@@ -223,9 +272,13 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
     let coordinatorNotified = false
     if (coordinator && !coordinatorMentioned && (failed.length > 0 || opts.autoCcCoordinator) && reserveAddress(coordinator)) {
       const ccText = failed.length > 0
-        ? `[项目群转交 from 老板] ${failed.map((t) => `@${t.name}`).join(' ')} 不可直达，请主控跟进：${text}`
+        ? `[项目群转交 from 老板] ${failed.map((t) => `@${t.name}`).join(' ')} 不可直达，请主控立即跟进回复：${text}`
         : `[项目群抄送主控] 老板直接向 ${mentionedTargets.map((t) => `@${t.name}`).join(' ')} 发出指令：${text}`
-      const cc = await deliverToMember(coordinator, ccText, state.workspace_root, deps, environment)
+      const cc = await deliverToMember(coordinator, ccText, state.workspace_root, deps, environment, {
+        interrupt: failed.length > 0,
+        priority: failed.length > 0 ? 'urgent' : 'normal',
+        state,
+      })
       coordinatorNotified = cc.ok
     }
 
@@ -247,10 +300,16 @@ export async function routeBossMessage(opts: RouteOptions): Promise<DeliveryRece
     return receipts
   }
 
-  // No explicit @mention: default to the Coordinator, or store-only when there is none.
+  // No explicit @mention: default to the Coordinator (with urgent interrupt when addressable), or store-only.
   if (coordinator && reserveAddress(coordinator)) {
-    const formatted = `[项目群消息 from 老板] ${text}`
-    const direct = await deliverToMember(coordinator, formatted, state.workspace_root, deps, environment)
+    const formatted = isZh
+      ? `[项目群消息 from 老板 - 请优先回复] ${text}`
+      : `[Project Group message from Boss - Reply promptly] ${text}`
+    const direct = await deliverToMember(coordinator, formatted, state.workspace_root, deps, environment, {
+      interrupt: true,
+      priority: 'urgent',
+      state,
+    })
     if (direct.ok) {
       await pushReceipt(coordinator, direct.mode, 'delivered', direct.detail)
     } else {

@@ -51,7 +51,7 @@
         draftVersion: ctx.draftVersion,
         openDetails: new Set(ctx.openDetailsSet),
         pinnedOpen: Boolean(dom.pinned.open),
-        filterState: { ...ctx.filterState },
+        pinnedTouchedByUser: Boolean(ctx.pinnedTouchedByUser),
         followBottom: ctx.followBottom,
         anchor: ctx.computeCurrentTopAnchor(),
         knownMessageIds: new Set(ctx.knownMessageIds),
@@ -63,6 +63,7 @@
     function resetAllFloatingLayers() {
       ctx.hideMentionPopup()
       ctx.closeMoreMenu()
+      ctx.cancelHeaderRename()
       if (ctx.modalOpen) ctx.closeDisbandModal(false)
       ctx.dismissExportBanner()
     }
@@ -98,10 +99,10 @@
       ctx.headerSig = ''
       ctx.pinnedSig = ''
       ctx.presenceSig = ''
+      ctx.drawerDetailSig = ''
       ctx.drawerMetaSig = ''
+      ctx.selectedMemberId = null
       ctx.emptySig = ''
-      ctx.preSearchAnchor = null
-      ctx.resetFilterScroll = false
       ctx.markReadInFlightSeq = 0
       ctx.markReadQueuedSeq = 0
       ctx.pendingClientMsgId = null
@@ -123,8 +124,7 @@
         ctx.draftVersion = 0
         ctx.openDetailsSet = new Set()
         ctx.pinnedOpen = false
-        ctx.filterState = { open: false, query: '', mode: 'all' }
-        dom.searchInput.value = ''
+        ctx.pinnedTouchedByUser = false
         ctx.followBottom = true
         ctx.knownMessageIds = new Set()
         ctx.unseenMessageIds = new Set()
@@ -151,8 +151,7 @@
         ctx.draftVersion = cached.draftVersion || 0
         ctx.openDetailsSet = new Set(cached.openDetails)
         ctx.pinnedOpen = Boolean(cached.pinnedOpen)
-        ctx.filterState = { ...cached.filterState }
-        dom.searchInput.value = ctx.filterState.query
+        ctx.pinnedTouchedByUser = Boolean(cached.pinnedTouchedByUser)
         ctx.followBottom = cached.followBottom !== false
         ctx.knownMessageIds = new Set(cached.knownMessageIds)
         ctx.unseenMessageIds = new Set(cached.unseenMessageIds)
@@ -162,11 +161,10 @@
         ctx.draftVersion = 0
         ctx.openDetailsSet = new Set(editorVs && Array.isArray(editorVs.openDetails) ? editorVs.openDetails : [])
         ctx.pinnedOpen = Boolean(editorVs && editorVs.pinnedOpen)
+        ctx.pinnedTouchedByUser = Boolean(editorVs && typeof editorVs.pinnedOpen === 'boolean')
         if (editorVs && typeof editorVs.drawerOpen === 'boolean') {
           ctx.drawerOpen = editorVs.drawerOpen
         }
-        ctx.filterState = { open: false, query: '', mode: 'all' }
-        dom.searchInput.value = ''
         ctx.followBottom = editorVs ? editorVs.followBottom !== false : true
         ctx.knownMessageIds = new Set()
         ctx.unseenMessageIds = new Set()
@@ -311,7 +309,7 @@
 
       const reqGroupKey = ctx.currentGroupKey
       const reqEpoch = ctx.groupEpoch
-      const reqDir = surface === 'editor' ? ctx.explicitGroupDir : undefined
+      const reqDir = ctx.getEffectiveGroupDir()
 
       ctx.trustedInteracted = true
       hw.loading = true

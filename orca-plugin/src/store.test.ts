@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import * as vm from 'node:vm'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { assert, test } from 'orca/testing'
 import {
@@ -12,10 +13,13 @@ import {
   exportMarkdown,
   exportStandaloneHtml,
   extractMentions,
+  isSubGroupDir,
+  listProjectGroups,
   loadState,
   POINTER_FILENAME,
   readEvents,
   readWorkspacePointer,
+  renameGroup,
   writeWorkspacePointer,
 } from './store'
 
@@ -97,7 +101,7 @@ test('event stream append, replay, @mentions, email safety, and standalone expor
     assert.ok(md.includes('已直达'))
 
     const html = exportStandaloneHtml(finalState)
-    assert.ok(html.includes('<span class="mention">@夏禾</span>'))
+    assert.ok(html.includes('<span class="mention m-worker">@夏禾</span>'))
     assert.ok(html.includes('✓ 立即合入'))
     assert.ok(html.includes('<details class="rationale">'))
     assert.ok(html.includes('<div class="subcard">'))
@@ -386,6 +390,91 @@ test('exclusive beforeSeq reaches huge older messages and read-only dir clear fa
     assert.equal(loadState(groupDir).disbanded, false)
   } finally {
     fs.chmodSync(groupDir, 0o700)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('project multi-group discovery, rename on active/disbanded groups, and Markdown bubble renderer + XSS safety', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-multi-'))
+  const primaryDir = path.join(tmp, 'primary')
+  const archivedDir = path.join(primaryDir, 'archive', '1700000000-old-task')
+  try {
+    await appendEvent(primaryDir, 'group.init', {
+      group_id: 'cur-task',
+      title: '当前群',
+      background: '老系统缺乏灰度控制',
+      goal: '落地动态开关',
+      scope: '网关与配置中心',
+      acceptance: '回归全绿',
+      phase: '并行实现',
+      summary: '后端已完成，前端联调中',
+      risk: 'standard',
+      lang: 'zh',
+      workspace_root: tmp,
+    })
+    await appendEvent(primaryDir, 'member.upsert', { id: 'owner', role: 'coordinator', name: '林深', duty: '统筹与验收' })
+    await appendEvent(primaryDir, 'member.upsert', { id: 'w1', role: 'worker', name: '夏禾', duty: '实现网关开关' })
+    await appendEvent(primaryDir, 'msg.post', {
+      from: 'owner',
+      text: '## 阶段更新\n请 @夏禾 核对 **边界条件** 与 [设计文档](https://example.com/spec) 和 [恶意](javascript:alert(1))。\n```ts\nconst ok = true // @夏禾\n```\n| 模块 | 状态 |\n|---|---|\n| 网关 | 完成 |',
+      mentions: ['w1'],
+    })
+
+    await appendEvent(archivedDir, 'group.init', { group_id: 'old-task', title: '历史旧群', goal: '旧需求归档', lang: 'zh', workspace_root: tmp })
+    await appendEvent(archivedDir, 'member.upsert', { id: 'owner', role: 'coordinator', name: '林深' })
+    await appendEvent(archivedDir, 'group.disband', { by: 'boss', reason: '已完成归档' })
+
+    assert.equal(isSubGroupDir(primaryDir, archivedDir), true)
+    assert.equal(isSubGroupDir(primaryDir, path.join(tmp, 'other')), false)
+
+    // Rename both active and archived (disbanded) groups.
+    await renameGroup(primaryDir, '动态灰度开关群', { expectedGroupKey: loadState(primaryDir).groupKey! })
+    await renameGroup(archivedDir, '历史需求（已改名）', { expectedGroupKey: loadState(archivedDir).groupKey! })
+    assert.equal(loadState(primaryDir).title, '动态灰度开关群')
+    assert.equal(loadState(archivedDir).title, '历史需求（已改名）')
+
+    const groups = listProjectGroups(primaryDir)
+    assert.equal(groups.length, 2)
+    assert.equal(groups[0].group_id, 'cur-task')
+    assert.equal(groups[0].title, '动态灰度开关群')
+    assert.equal(groups[0].active, true)
+    assert.equal(groups[0].phase, '并行实现')
+    assert.equal(groups[1].group_id, 'old-task')
+    assert.equal(groups[1].title, '历史需求（已改名）')
+    assert.equal(groups[1].disbanded, true)
+
+    // Standalone HTML export renders coordinator on the right, Markdown blocks, and Task Brief context.
+    const html = exportStandaloneHtml(loadState(primaryDir))
+    assert.ok(html.includes('msg coordinator right'))
+    assert.ok(html.includes('老系统缺乏灰度控制'))
+    assert.ok(html.includes('<pre class="md-pre">'))
+    assert.ok(html.includes('<strong>边界条件</strong>'))
+    assert.ok(html.includes('https://example.com/spec'))
+    assert.equal(html.includes('href="javascript:'), false)
+
+    // Verify browser Markdown renderer (`ui/format.js` + `ui/tokenizer.js`) directly in Node VM.
+    const sandbox: Record<string, unknown> = { window: {} }
+    sandbox.window = sandbox
+    vm.createContext(sandbox)
+    vm.runInContext(fs.readFileSync(path.join(process.cwd(), 'src', 'ui', 'format.js'), 'utf8'), sandbox)
+    vm.runInContext(fs.readFileSync(path.join(process.cwd(), 'src', 'ui', 'tokenizer.js'), 'utf8'), sandbox)
+    const renderMd = sandbox.__projectGroupRenderMarkdown as (t: string, m: unknown[]) => string
+    const rendered = renderMd(
+      '### 标题\n- [x] @夏禾 完成 **核心逻辑** `v1`\n- 联系 user@example.com\n\n> 引用提示\n\n```js\nconst x = "@夏禾";\n```\n\n| 列A | 列B |\n|---|---|\n| 1 | [安全](https://a.test) [危险](javascript:x) |',
+      [{ id: 'w1', name: '夏禾', role: 'worker' }]
+    )
+    assert.ok(rendered.includes('<div class="md-h md-h3">标题</div>'))
+    assert.ok(rendered.includes('class="md-task-box is-checked"'))
+    assert.ok(rendered.includes('<span class="mention r-worker" data-member-id="w1">@夏禾</span>'))
+    assert.ok(rendered.includes('<strong>核心逻辑</strong>'))
+    assert.ok(rendered.includes('<blockquote class="md-quote">引用提示</blockquote>'))
+    assert.ok(rendered.includes('<div class="md-code-block">'))
+    assert.ok(rendered.includes('<table class="md-table">'))
+    assert.ok(rendered.includes('href="https://a.test"'))
+    assert.equal(rendered.includes('href="javascript:'), false)
+    const preMatch = rendered.match(/<pre[\s\S]*?<\/pre>/)
+    assert.ok(preMatch && !preMatch[0].includes('class="mention"'))
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })

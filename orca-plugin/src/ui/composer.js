@@ -1,14 +1,11 @@
 (function () {
   'use strict'
   const UI = (window.__gcUI = window.__gcUI || {})
-  const { ROLE_META, esc, renderAgentIconHtml, ASCII_EMAIL_LEFT_RE, resolveEffectiveGateSyncStatus } = UI
+  const { ROLE_META, esc, ASCII_EMAIL_LEFT_RE, resolveEffectiveGateSyncStatus } = UI
 
   function bindComposer(ctx) {
     const { dom, surface } = ctx
 
-    // =========================================================================
-    // Mention Autocomplete & Disambiguation
-    // =========================================================================
     function hasDuplicateMemberName(member) {
       if (!ctx.state || !Array.isArray(ctx.state.members) || !member || !member.name) return false
       let count = 0
@@ -71,27 +68,22 @@
       const activeOptId = `mention-opt-${ctx.mentionState.index}`
       dom.input.setAttribute('aria-activedescendant', activeOptId)
 
-      dom.popup.innerHTML = ctx.mentionState.matches
+      const headHtml = `<div class="mention-popup-head"><span>${zh ? '选择要 @ 的成员' : 'Mention a member'}</span><span>↑↓ · Enter</span></div>`
+      dom.popup.innerHTML = headHtml + ctx.mentionState.matches
         .map((m, idx) => {
           const rm = ROLE_META[m.role] || ROLE_META.worker
           const roleLbl = zh ? rm.zh : rm.en
-          const dup = hasDuplicateMemberName(m)
-          const spec = [dup ? `#${m.id}` : '', m.model, m.worktree ? String(m.worktree).split(/[\\/]/).pop() : '']
-            .filter(Boolean)
-            .join(' · ')
           const avInner = m.avatarDataUri
             ? `<img src="${m.avatarDataUri}" alt="">`
             : esc((m.name || '?').slice(0, 1))
           const optId = `mention-opt-${idx}`
           const selected = idx === ctx.mentionState.index
-          const mentionIcon = renderAgentIconHtml(m.agent)
           return `<button class="mention-item${selected ? ' is-selected' : ''}" id="${optId}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-mention-idx="${idx}" type="button">
             <span class="mention-item-l">
               <span class="mention-av">${avInner}</span>
               <span class="mention-name">@${esc(m.name)}</span>
-              <span class="role-tag ${rm.css}">${esc(roleLbl)}</span>
             </span>
-            <span class="mention-item-meta">${mentionIcon}<span class="mention-item-spec">${esc(spec)}</span></span>
+            <span class="role-tag ${rm.css}">${esc(roleLbl)}</span>
           </button>`
         })
         .join('')
@@ -135,9 +127,6 @@
       renderMentionPopup()
     }
 
-    // =========================================================================
-    // Send Message (IME-Safe, Double-Send Guarded, Draft-Version Checked)
-    // =========================================================================
     async function sendCurrentMessage() {
       if (ctx.sendPending || ctx.isComposing) return
       if (!ctx.hasActiveGroup() || !ctx.currentGroupKey || ctx.state.disbanded) return
@@ -162,7 +151,7 @@
           text,
           clientMessageId,
           expectedGroupKey: sentGroupKey,
-          groupDir: surface === 'editor' ? ctx.explicitGroupDir || undefined : undefined,
+          groupDir: ctx.getEffectiveGroupDir(),
         })
 
         if (ctx.currentGroupKey === sentGroupKey && ctx.groupEpoch === sentEpoch) {
@@ -197,9 +186,6 @@
       }
     }
 
-    // =========================================================================
-    // Decision Resolution (Lock Card, Spinner, Error Recovery & Re-Enable)
-    // =========================================================================
     async function submitDecisionChoice(decisionId, choice) {
       if (!decisionId || !choice || !ctx.hasActiveGroup() || !ctx.currentGroupKey || ctx.state.disbanded) return
       const reqGroupKey = ctx.currentGroupKey
@@ -217,7 +203,7 @@
           decisionId,
           choice,
           expectedGroupKey: reqGroupKey,
-          groupDir: surface === 'editor' ? ctx.explicitGroupDir || undefined : undefined,
+          groupDir: ctx.getEffectiveGroupDir(),
         })
         ctx.pendingDecisions.delete(pendingKey)
 
@@ -259,72 +245,6 @@
       }
     }
 
-    // =========================================================================
-    // Search & Filter Lifecycle (Preserving Pre-Search Scroll Anchor)
-    // =========================================================================
-    function applyFilterChange() {
-      ctx.resetFilterScroll = true
-      if (ctx.hasActiveGroup()) {
-        const didMutate = ctx.syncStream()
-        ctx.applyScrollIntent({ kind: 'top' }, didMutate)
-      }
-    }
-
-    function openSearchBar() {
-      if (!ctx.hasActiveGroup()) return
-      hideMentionPopup()
-      ctx.closeMoreMenu(false)
-      if (!ctx.filterState.open) {
-        ctx.preSearchAnchor = {
-          followBottom: ctx.followBottom,
-          anchor: ctx.computeCurrentTopAnchor(),
-          scrollTop: dom.stream.scrollTop,
-        }
-        ctx.runWithScrollPreserved(() => {
-          ctx.filterState.open = true
-          ctx.syncControlLabels()
-        })
-      } else {
-        ctx.syncControlLabels()
-      }
-      dom.searchInput.focus()
-      dom.searchInput.select()
-    }
-
-    function closeOrClearSearch(keepOpen) {
-      const hadActiveFilter = ctx.isFiltering()
-      ctx.filterState.query = ''
-      ctx.filterState.mode = 'all'
-      dom.searchInput.value = ''
-
-      if (!keepOpen) ctx.filterState.open = false
-      ctx.syncControlLabels()
-
-      if (ctx.hasActiveGroup()) {
-        if (!keepOpen && ctx.preSearchAnchor) {
-          const saved = ctx.preSearchAnchor
-          ctx.preSearchAnchor = null
-          ctx.syncStream()
-          if (saved.followBottom) {
-            ctx.followBottom = true
-            dom.stream.scrollTop = dom.stream.scrollHeight
-          } else if (saved.anchor && ctx.msgNodes.has(saved.anchor.anchorId)) {
-            ctx.followBottom = false
-            ctx.applyScrollIntent({ kind: 'anchor', ...saved.anchor }, true)
-          } else {
-            dom.stream.scrollTop = saved.scrollTop
-          }
-          ctx.syncJumpPill()
-          ctx.maybeMarkRead(false)
-        } else if (hadActiveFilter) {
-          ctx.resetFilterScroll = keepOpen
-          const didMutate = ctx.syncStream()
-          ctx.applyScrollIntent(keepOpen ? { kind: 'top' } : { kind: 'bottom' }, didMutate)
-          ctx.maybeMarkRead(false)
-        }
-      }
-    }
-
     Object.assign(ctx, {
       hasDuplicateMemberName,
       replaceInputRange,
@@ -334,9 +254,6 @@
       updateMentionFromCursor,
       sendCurrentMessage,
       submitDecisionChoice,
-      applyFilterChange,
-      openSearchBar,
-      closeOrClearSearch,
     })
   }
 

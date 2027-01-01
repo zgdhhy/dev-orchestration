@@ -76,7 +76,7 @@
             : 'receipt-chip'
         const label = formatReceiptLabel(r, zh)
         const tip = [r.target_name, r.mode, r.detail || r.status].filter(Boolean).join(' · ')
-        return `<span class="${cls}" title="${esc(tip)}">${esc(label)}</span>`
+        return `<span class="${cls}" data-tip="${esc(tip)}">${esc(label)}</span>`
       })
       .join('')
   }
@@ -329,11 +329,14 @@
           `
         } else {
           html = `
-            <div class="empty-icon">${ICONS.messageSquare}</div>
-            <h3>${zh ? '当前工作区暂无活跃项目群' : 'No active project group'}</h3>
-            <p>${zh ? '在 Orca 对话中触发 <code>$dev-orchestration</code> 启动多角色编排后，这里将实时呈现协作对话、拍板卡片与成员运行状态。' : 'Trigger <code>$dev-orchestration</code> in an Orca chat to view live team collaboration, decision cards, and agent status here.'}</p>
-            <div class="empty-acts">
-              <button class="btn-sec" data-empty-act="retry" type="button">${zh ? '刷新状态' : 'Refresh'}</button>
+            <div class="groups-empty">
+              <div class="groups-empty-ico">${ICONS.messageSquare}</div>
+              <div class="groups-empty-title">${zh ? '暂无活跃群聊' : 'No active group'}</div>
+              <p class="groups-empty-desc">${
+                zh
+                  ? '选择左侧项目群，或在对话中触发 <code class="groups-empty-cmd">$dev-orchestration</code> 启动协作'
+                  : 'Select a group on the left or trigger <code class="groups-empty-cmd">$dev-orchestration</code> in chat'
+              }</p>
             </div>
           `
         }

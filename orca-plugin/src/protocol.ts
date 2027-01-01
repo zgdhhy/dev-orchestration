@@ -18,6 +18,7 @@ export interface GroupMember {
   terminal_id: string
   status: string
   tag: string
+  duty?: string
   avatar: string
   avatarDataUri?: string
 }
@@ -113,8 +114,12 @@ export interface GroupStateSnapshot {
   group_id: string | null
   title: string
   announcement_title: string
+  background: string
   goal: string
+  scope: string
   acceptance: string
+  phase: string
+  summary: string
   risk: DeliveryRisk
   lang: 'zh' | 'en'
   workspace_root: string | null
@@ -203,9 +208,63 @@ export interface DisbandOutput {
   state: GroupStateSnapshot
 }
 
+export interface GroupAvatarTile {
+  id: string
+  name: string
+  role: MemberRole
+  avatarDataUri?: string
+}
+
+export interface ProjectGroupSummary {
+  groupDir: string
+  groupKey: string
+  group_id: string
+  title: string
+  goal: string
+  phase: string
+  summary: string
+  risk: DeliveryRisk
+  lang: 'zh' | 'en'
+  active: boolean
+  disbanded: boolean
+  isPrimary: boolean
+  memberCount: number
+  messageCount: number
+  openDecisions: number
+  unreadCount: number
+  created_at: number | null
+  updated_at: number | null
+  lastMessagePreview: string
+  lastMessageFrom: string
+  memberAvatars: GroupAvatarTile[]
+}
+
+export interface ListGroupsOutput {
+  ok: boolean
+  projectName: string
+  workspaceRoot: string | null
+  primaryGroupDir: string | null
+  groups: ProjectGroupSummary[]
+}
+
+export interface RenameGroupInput {
+  title: string
+  groupDir?: string
+  expectedGroupKey?: string
+}
+
+export interface RenameGroupOutput {
+  ok: boolean
+  title: string
+  state: GroupStateSnapshot
+  groups: ProjectGroupSummary[]
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'group.getState': { input: { groupDir?: string; includeAvatars?: boolean; limit?: number; beforeSeq?: number; forceRefresh?: boolean } | undefined; output: GroupStateSnapshot }
+    'group.listGroups': { input: { groupDir?: string; forceRefresh?: boolean } | undefined; output: ListGroupsOutput }
+    'group.renameGroup': { input: RenameGroupInput; output: RenameGroupOutput }
     'group.sendMessage': { input: { text: string; replyTo?: string; groupDir?: string; expectedGroupKey?: string; clientMessageId?: string }; output: SendMessageOutput }
     'group.resolveDecision': { input: { decisionId: string; choice: string; note?: string; groupDir?: string; expectedGroupKey?: string }; output: ResolveDecisionOutput }
     'group.export': { input: ExportArchiveInput; output: ExportArchiveOutput }
@@ -217,7 +276,7 @@ declare module 'orca' {
 
   interface PluginPanelEvents {
     /** Tiny (<1 KB) notification; the panel re-requests `group.getState` for the full snapshot. */
-    'group.changed': { groupKey: string | null; groupDir: string | null; revision: number; kind: 'content' | 'presence' | 'disband' | 'workspace' }
+    'group.changed': { groupKey: string | null; groupDir: string | null; revision: number; kind: 'content' | 'presence' | 'disband' | 'workspace' | 'rename' }
     'group.notice': { level: 'info' | 'warning' | 'error'; message: string }
   }
 }

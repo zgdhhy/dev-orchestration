@@ -16,15 +16,84 @@ function mdCode(s: string): string {
   return `\`\`\`\n${s}\n\`\`\``
 }
 
-function richHtml(text: string, membersById: Map<string, GroupMember>): string {
+const SAFE_URL_RE = /^(?:https?:\/\/|mailto:)/i
+
+const MENTION_ROLE_CSS: Record<MemberRole, string> = {
+  boss: 'm-boss', coordinator: 'm-owner', advisor: 'm-advisor', worker: 'm-worker', auditor: 'm-auditor',
+}
+
+function inlineMarkdownHtml(text: string, membersById: Map<string, GroupMember>): string {
   return tokenizeMentions(text, membersById)
     .map((tok) => {
       if (tok.kind === 'code') return `<code>${escapeHtml(tok.text)}</code>`
-      if (tok.kind === 'mention') return `<span class="mention">@${escapeHtml(tok.text)}</span>`
-      return escapeHtml(tok.text)
+      if (tok.kind === 'mention') {
+        const role = tok.memberId ? membersById.get(tok.memberId)?.role : undefined
+        const roleCls = role ? ` ${MENTION_ROLE_CSS[role]}` : ''
+        return `<span class="mention${roleCls}">@${escapeHtml(tok.text)}</span>`
+      }
+      const slots: string[] = []
+      let work = tok.text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, rawUrl) => {
+        const url = String(rawUrl || '').trim()
+        if (!SAFE_URL_RE.test(url)) return full
+        const key = `\u0000L${slots.length}\u0000`
+        slots.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+        return key
+      })
+      work = escapeHtml(work)
+        .replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+        .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/~~([^~\n]+?)~~/g, '<del>$1</del>')
+        .replace(/(^|[^\w*])\*([^*\n]+?)\*(?=[^\w*]|$)/g, '$1<em>$2</em>')
+      return work.replace(/\u0000L(\d+)\u0000/g, (_, idx) => slots[Number(idx)] || '')
     })
     .join('')
-    .replace(/\n/g, '<br>')
+}
+
+function richHtml(text: string, membersById: Map<string, GroupMember>): string {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
+  const blocks: string[] = []
+  let i = 0
+  while (i < lines.length) {
+    const trimmed = lines[i].trim()
+    if (!trimmed) { i++; continue }
+    const fence = /^```([A-Za-z0-9_.+-]*)\s*$/.exec(trimmed)
+    if (fence) {
+      const codeLines: string[] = []
+      i++
+      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) { codeLines.push(lines[i]); i++ }
+      if (i < lines.length) i++
+      blocks.push(`<pre class="md-pre"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`)
+      continue
+    }
+    const hm = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(trimmed)
+    if (hm) { blocks.push(`<div class="md-h">${inlineMarkdownHtml(hm[2], membersById)}</div>`); i++; continue }
+    if (/^>\s?/.test(trimmed)) {
+      const qs: string[] = []
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) { qs.push(lines[i].trim().replace(/^>\s?/, '')); i++ }
+      blocks.push(`<blockquote class="md-q">${qs.map((l) => inlineMarkdownHtml(l, membersById)).join('<br>')}</blockquote>`)
+      continue
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) { items.push(`<li>${inlineMarkdownHtml(lines[i].trim().replace(/^[-*+]\s+/, ''), membersById)}</li>`); i++ }
+      blocks.push(`<ul class="md-ul">${items.join('')}</ul>`)
+      continue
+    }
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) { items.push(`<li>${inlineMarkdownHtml(lines[i].trim().replace(/^\d+\.\s+/, ''), membersById)}</li>`); i++ }
+      blocks.push(`<ol class="md-ul">${items.join('')}</ol>`)
+      continue
+    }
+    const ps: string[] = []
+    while (i < lines.length && lines[i].trim() && !/^(?:```|#{1,4}\s|>\s?|[-*+]\s|\d+\.\s)/.test(lines[i].trim())) {
+      ps.push(lines[i]); i++
+    }
+    if (!ps.length) { ps.push(lines[i]); i++ }
+    blocks.push(`<p>${ps.map((l) => inlineMarkdownHtml(l, membersById)).join('<br>')}</p>`)
+  }
+  if (blocks.length === 1 && blocks[0].startsWith('<p>') && blocks[0].endsWith('</p>')) return blocks[0].slice(3, -4)
+  return blocks.join('')
 }
 
 function richMarkdown(text: string, membersById: Map<string, GroupMember>): string {
@@ -82,8 +151,12 @@ export function exportMarkdown(state: GroupStateSnapshot): string {
       : `> **📌 Pinned · ${title}** (Risk: ${riskLabel})`,
   ]
   const bits: string[] = []
+  if (state.phase) bits.push(`**${isZh ? '阶段' : 'Phase'}**${colon}${state.phase}`)
+  if (state.background) bits.push(`**${isZh ? '背景' : 'Background'}**${colon}${state.background}`)
   if (state.goal) bits.push(`**${isZh ? '目标' : 'Goal'}**${colon}${state.goal}`)
+  if (state.scope) bits.push(`**${isZh ? '范围' : 'Scope'}**${colon}${state.scope}`)
   if (state.acceptance) bits.push(`**${isZh ? '验收' : 'Acceptance'}**${colon}${state.acceptance}`)
+  if (state.summary) bits.push(`**${isZh ? '进展' : 'Summary'}**${colon}${state.summary}`)
   if (bits.length) lines.push(`> ${bits.join(isZh ? ' ｜ ' : ' | ')}`)
   lines.push('')
 
@@ -213,7 +286,7 @@ export function exportStandaloneHtml(state: GroupStateSnapshot): string {
     const role: MemberRole = sender.role
     const name = sender.name || msg.from || '?'
     const avHtml = renderAvatarTag(avatarUse.get(sender.id), 'av-img')
-    const cls = role === 'boss' ? 'msg boss' : role === 'coordinator' ? 'msg coordinator' : 'msg'
+    const cls = role === 'boss' ? 'msg boss right' : role === 'coordinator' ? 'msg coordinator right' : 'msg'
     const timeStr = msg.ts ? new Date(msg.ts).toTimeString().slice(0, 8) : ''
     const metaTag = msg.meta ? `<span class="mtag">${escapeHtml(msg.meta)}</span>` : ''
 
@@ -263,9 +336,13 @@ export function exportStandaloneHtml(state: GroupStateSnapshot): string {
   }).join('\n')
 
   const pinRows: string[] = []
+  if (state.phase) pinRows.push(`<div><strong>${isZh ? '当前阶段：' : 'Phase: '}</strong>${escapeHtml(state.phase)}</div>`)
   if (state.announcement_title) pinRows.push(`<div><strong>${isZh ? '公告：' : 'Pinned: '}</strong>${escapeHtml(state.announcement_title)}</div>`)
+  if (state.background) pinRows.push(`<div><strong>${isZh ? '背景：' : 'Background: '}</strong>${escapeHtml(state.background)}</div>`)
   if (state.goal) pinRows.push(`<div><strong>${isZh ? '目标：' : 'Goal: '}</strong>${escapeHtml(state.goal)}</div>`)
+  if (state.scope) pinRows.push(`<div><strong>${isZh ? '范围：' : 'Scope: '}</strong>${escapeHtml(state.scope)}</div>`)
   if (state.acceptance) pinRows.push(`<div><strong>${isZh ? '验收：' : 'Acceptance: '}</strong>${escapeHtml(state.acceptance)}</div>`)
+  if (state.summary) pinRows.push(`<div><strong>${isZh ? '最新进展：' : 'Progress: '}</strong>${escapeHtml(state.summary)}</div>`)
   const pinned = pinRows.length ? `<div class="pin">${pinRows.join('')}</div>` : ''
 
   return `<!DOCTYPE html>
@@ -275,8 +352,8 @@ export function exportStandaloneHtml(state: GroupStateSnapshot): string {
 <title>${escapeHtml(state.announcement_title || state.title || 'Project Group')}</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-:root{--bg:#f8f9fb;--surface:#fff;--fg:#18181b;--muted:#71717a;--border:#e4e4e7;--subtle:#f4f4f5;--accent:#2563eb;--bubble-lead:#eff6ff;--bubble-boss:#fffbeb}
-@media(prefers-color-scheme:dark){:root{--bg:#111215;--surface:#18191d;--fg:#f4f4f5;--muted:#9ca3af;--border:#2a2c34;--subtle:#202229;--accent:#60a5fa;--bubble-lead:#1d283a;--bubble-boss:#342615}}
+:root{--bg:#f0f2f6;--surface:#fff;--fg:#181c24;--muted:#647082;--border:rgba(15,23,42,.07);--subtle:rgba(15,23,42,.045);--accent:#007aff;--bubble-lead:#e6f0fc;--bubble-boss:#007aff;--boss-fg:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#111215;--surface:#2c2e35;--fg:#f1f3f7;--muted:#939cab;--border:rgba(255,255,255,.09);--subtle:rgba(255,255,255,.10);--accent:#409cff;--bubble-lead:#253447;--bubble-boss:#0a84ff;--boss-fg:#fff}}
 body{font-family:Inter,"Noto Sans CJK SC","Noto Sans SC",-apple-system,sans-serif;font-size:13.5px;line-height:1.58;background:var(--bg);color:var(--fg);padding:20px 16px 40px}
 .shell{max-width:920px;margin:0 auto;background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden}
 .top{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--border);font-weight:650}
@@ -287,20 +364,23 @@ body{font-family:Inter,"Noto Sans CJK SC","Noto Sans SC",-apple-system,sans-seri
 .m-chip .meta{color:var(--muted);font-family:ui-monospace,Menlo,monospace;font-size:10.5px}
 .stream{display:flex;flex-direction:column;gap:14px;padding:18px;background:var(--bg)}
 .sys{align-self:center;font-size:11.5px;color:var(--muted)}
-.msg{display:flex;gap:10px;align-items:flex-start}.msg.boss{flex-direction:row-reverse}
+.msg{display:flex;gap:10px;align-items:flex-start}.msg.right{flex-direction:row-reverse}
 .av{position:relative;width:36px;height:36px;flex-shrink:0}
 .av-img,.av-img-sm{width:100%;height:100%;border-radius:10px;display:block;object-fit:cover}
 .av-img-sm{width:18px;height:18px;border-radius:50%}
 .pill{position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);border-radius:999px;font-size:9px;font-weight:700;color:#fff;padding:1.5px 5px;border:1.5px solid var(--bg);white-space:nowrap}
-.r-boss{background:#d97706}.r-owner{background:#2563eb}.r-advisor{background:#7c3aed}.r-worker{background:#059669}.r-auditor{background:#0284c7}
-.mb{max-width:78%;display:flex;flex-direction:column;gap:4px}.msg.boss .mb{align-items:flex-end}
-.sd{display:flex;gap:6px;font-size:12px;color:var(--muted);align-items:center}.sd strong{color:var(--fg)}
+.r-boss{background:#2563eb}.r-owner{background:#4f46e5}.r-advisor{background:#7c3aed}.r-worker{background:#059669}.r-auditor{background:#0284c7}
+.mb{max-width:78%;display:flex;flex-direction:column;gap:4px}.msg.right .mb{align-items:flex-end}
+.sd{display:flex;gap:6px;font-size:12px;color:var(--muted);align-items:center}.msg.right .sd{flex-direction:row-reverse}.sd strong{color:var(--fg)}
 .mtag{font-size:10.5px;color:var(--muted);background:var(--subtle);padding:0 6px;border-radius:999px}
 .bb{padding:9px 13px;border-radius:4px 14px 14px 14px;background:var(--surface);border:1px solid var(--border);word-break:break-word}
-.msg.coordinator .bb{background:var(--bubble-lead)}.msg.boss .bb{border-radius:14px 4px 14px 14px;background:var(--bubble-boss)}
+.msg.right .bb{border-radius:14px 4px 14px 14px}
+.msg.coordinator .bb{background:var(--bubble-lead)}.msg.boss .bb{background:var(--bubble-boss);color:var(--boss-fg)}.msg.boss .bb .mention,.msg.boss .bb code{background:rgba(255,255,255,.22);color:#fff}
+.bb p{margin:0 0 6px}.bb p:last-child{margin-bottom:0}.bb .md-h{font-weight:700;margin:6px 0 3px}.bb .md-ul{padding-left:18px;margin:4px 0}.bb .md-q{border-left:2.5px solid var(--accent);padding:3px 9px;margin:5px 0;color:var(--muted)}.bb .md-pre{margin:6px 0;padding:8px 10px;border-radius:8px;background:var(--subtle);overflow-x:auto;font-family:ui-monospace,Menlo,monospace;font-size:12px}.bb .md-pre code{background:none;padding:0}
 .bb code{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;padding:1px 4px;border-radius:4px;background:rgba(127,127,127,.16)}
-.mention{padding:0 4px;border-radius:4px;background:rgba(37,99,235,.12);color:#1d4ed8;font-weight:600}
-@media(prefers-color-scheme:dark){.mention{background:rgba(96,165,250,.16);color:#93c5fd}}
+.mention{padding:0 5px;border-radius:5px;background:rgba(37,99,235,.12);color:#1d4ed8;font-weight:600}
+.mention.m-owner{background:rgba(79,70,229,.12);color:#4f46e5}.mention.m-advisor{background:rgba(124,58,237,.12);color:#7c3aed}.mention.m-worker{background:rgba(5,150,105,.12);color:#059669}.mention.m-auditor{background:rgba(2,132,199,.12);color:#0284c7}.mention.m-boss{background:rgba(217,119,6,.12);color:#b45309}
+@media(prefers-color-scheme:dark){.mention{background:rgba(96,165,250,.16);color:#93c5fd}.mention.m-owner{background:rgba(129,140,248,.16);color:#a5b4fc}.mention.m-advisor{background:rgba(167,139,250,.15);color:#c4b5fd}.mention.m-worker{background:rgba(52,211,153,.14);color:#34d399}.mention.m-auditor{background:rgba(56,189,248,.14);color:#7dd3fc}.mention.m-boss{background:rgba(245,158,11,.15);color:#fbbf24}}
 .replyto{margin-top:6px;font-size:11px;color:var(--muted)}
 .ev{margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--subtle);font-family:ui-monospace,monospace;font-size:11px;color:var(--muted)}
 .rationale{margin-top:8px;padding-top:6px;border-top:1px dashed var(--border);font-size:12px;color:var(--muted)}

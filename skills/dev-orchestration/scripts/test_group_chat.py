@@ -167,7 +167,7 @@ def test_event_stream_lifecycle_mentions_decisions_and_export():
         assert exp_res["ok"] is True
         html_text = html_out.read_text(encoding="utf-8")
         assert "data:image/svg+xml;base64," in html_text
-        assert f'<span class="mention">@{w1_name}</span>' in html_text
+        assert f'<span class="mention r-worker">@{w1_name}</span>' in html_text
         assert "sec@example.com" in html_text
         assert "&lt;script&gt;" in html_text
         assert "✓ 立即合入" in html_text
@@ -354,8 +354,53 @@ def test_stats_subcommand():
         assert stats_after["messages"] == {"total": 2, "by_type": {"message": 1, "system": 1, "decision": 0}}
 
 
+def test_brief_rename_archive_and_session_capture():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state_root = root / "state"
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+        env = {"ORCA_GROUP_STATE_ROOT": str(state_root), "ORCA_AGENT_SESSION_ID": "sess-auto-99"}
+        init1 = json.loads(run_gc(
+            "--cwd", str(repo), "init",
+            "--group-id", "grp-one", "--title", "一期群",
+            "--background", "需要解决老流程不可见问题",
+            "--goal", "上线群聊透明化",
+            "--scope", "前端与脚本",
+            "--phase", "需求对齐",
+            "--members-json", json.dumps([{"id": "owner", "role": "coordinator", "duty": "统筹"}], ensure_ascii=False),
+            env=env,
+        ))
+        assert init1["ok"] is True
+        coord = next(m for m in init1["members"] if m["id"] == "owner")
+        assert coord["session_id"] == "sess-auto-99"
+        assert coord["duty"] == "统筹"
+
+        run_gc("--cwd", str(repo), "brief", "--phase", "已交付", "--summary", "一期已全部完成", env=env)
+        run_gc("--cwd", str(repo), "rename", "一期群（正式名）", env=env)
+        st1 = json.loads(run_gc("--cwd", str(repo), "show", env=env))
+        assert st1["title"] == "一期群（正式名）"
+        assert st1["background"] == "需要解决老流程不可见问题"
+        assert st1["phase"] == "已交付"
+        assert st1["summary"] == "一期已全部完成"
+
+        run_gc("--cwd", str(repo), "disband", env=env)
+        # Starting a second group archives the first group under archive/ instead of deleting it.
+        init2 = json.loads(run_gc("--cwd", str(repo), "init", "--group-id", "grp-two", "--title", "二期群", env=env))
+        assert init2["archived_previous_dir"] is not None
+        assert (Path(init2["archived_previous_dir"]) / "events.jsonl").is_file()
+
+
 if __name__ == "__main__":
     test_event_stream_lifecycle_mentions_decisions_and_export()
     test_worktree_shared_resolution_and_concurrent_appends()
     test_stats_subcommand()
+    test_brief_rename_archive_and_session_capture()
     print("group chat stream & exporter OK")

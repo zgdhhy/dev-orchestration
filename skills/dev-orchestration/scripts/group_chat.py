@@ -41,17 +41,19 @@ def _cmd_init(args):
         spec = json.loads(sys.stdin.read() if args.spec == "-" else Path(args.spec).read_text(encoding="utf-8"))
 
     title = args.title or spec.get("title") or "项目群"
+    background = args.background if args.background is not None else spec.get("background", "")
     goal = args.goal if args.goal is not None else spec.get("goal", "")
+    scope = args.scope if args.scope is not None else spec.get("scope", "")
     acceptance = args.acceptance if args.acceptance is not None else spec.get("acceptance", "")
+    phase = args.phase if args.phase is not None else spec.get("phase", "")
+    summary = args.summary if args.summary is not None else spec.get("summary", "")
     risk = gs.normalize_risk(args.risk or spec.get("risk") or "standard")
-    lang = gs.detect_lang(args.lang or spec.get("lang"), title, goal, acceptance)
+    lang = gs.detect_lang(args.lang or spec.get("lang"), title, goal, background, acceptance)
     group_id = gs.derive_group_slug(args.group_id or spec.get("group_id"), title=title, goal=goal)
     workspace_root = str(gs.canonical_workspace_root(args.cwd))
 
-    # Fresh task group clears any previous disbanded events.jsonl while starting cleanly.
-    events_path = group_dir / gs.EVENTS_FILENAME
-    if events_path.is_file():
-        events_path.unlink()
+    # Preserve any previous group inside <group_dir>/archive/ so the project group list retains history.
+    archived_dir = gs.archive_existing_group(group_dir) if (group_dir / gs.EVENTS_FILENAME).is_file() else None
 
     init_evt = gs.append_event(
         group_dir,
@@ -60,8 +62,12 @@ def _cmd_init(args):
             "group_id": group_id,
             "title": title,
             "announcement_title": args.announcement_title or spec.get("announcement_title") or "",
+            "background": background,
             "goal": goal,
+            "scope": scope,
             "acceptance": acceptance,
+            "phase": phase,
+            "summary": summary,
             "risk": risk,
             "lang": lang,
             "workspace_root": workspace_root,
@@ -73,6 +79,9 @@ def _cmd_init(args):
         raw_members = json.loads(args.members_json)
     if not any(gs.normalize_role(m.get("role")) == "boss" for m in raw_members if isinstance(m, dict)):
         raw_members = [{"id": "boss", "role": "boss"}] + list(raw_members)
+
+    env_session_id = (os.environ.get("ORCA_AGENT_SESSION_ID") or "").strip()
+    env_terminal_id = (os.environ.get("ORCA_TERMINAL_HANDLE") or "").strip()
 
     used_names = set()
     registered = []
@@ -96,6 +105,14 @@ def _cmd_init(args):
             **{f: raw.get(f) or "" for f in gs.MEMBER_FIELDS if f not in ("name", "avatar")},
             "avatar": av_file,
         }
+        if not m_data.get("duty") and raw.get("task"):
+            m_data["duty"] = str(raw["task"]).strip()
+        # Auto-capture live Orca session/terminal handle for the Coordinator so Boss @mentions interrupt immediately.
+        if role == "coordinator":
+            if not m_data.get("session_id") and env_session_id:
+                m_data["session_id"] = env_session_id
+            if not m_data.get("terminal_id") and env_terminal_id:
+                m_data["terminal_id"] = env_terminal_id
         gs.append_event(group_dir, "member.upsert", m_data)
         registered.append(m_data)
 
@@ -105,6 +122,7 @@ def _cmd_init(args):
         "group_id": group_id,
         "group_dir": str(group_dir),
         "events_file": str(group_dir / gs.EVENTS_FILENAME),
+        "archived_previous_dir": str(archived_dir) if archived_dir else None,
         "pointer_file": pointer_path,
         "seq": init_evt["seq"],
         "members": registered,
@@ -134,9 +152,14 @@ def _cmd_member(args):
     for field in gs.MEMBER_FIELDS:
         if field in ("name", "avatar"):
             continue
-        val = getattr(args, field)
+        val = getattr(args, field, None)
         if val is not None:
             payload[field] = val
+    if role == "coordinator":
+        if "session_id" not in payload and os.environ.get("ORCA_AGENT_SESSION_ID"):
+            payload["session_id"] = os.environ["ORCA_AGENT_SESSION_ID"].strip()
+        if "terminal_id" not in payload and os.environ.get("ORCA_TERMINAL_HANDLE"):
+            payload["terminal_id"] = os.environ["ORCA_TERMINAL_HANDLE"].strip()
     evt = gs.append_event(group_dir, "member.upsert", payload)
     if args.announce:
         role_lbl = ROLE_META[role][state["lang"]]
@@ -336,6 +359,36 @@ def _cmd_export(args):
     return 0
 
 
+def _cmd_brief(args):
+    group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
+    state = gs.load_state(group_dir)
+    if not state["group_id"]:
+        raise ValueError(f"No initialized group found at {group_dir}.")
+    payload = {}
+    for field in ("title", "announcement_title", "background", "goal", "scope", "acceptance", "phase", "summary", "risk"):
+        val = getattr(args, field, None)
+        if val is not None:
+            payload[field] = val
+    if not payload:
+        raise ValueError("Provide at least one field (--background/--goal/--scope/--acceptance/--phase/--summary/--title).")
+    evt = gs.append_event(group_dir, "group.update", payload)
+    _print_json({"ok": True, "seq": evt["seq"], "updated": payload})
+    return 0
+
+
+def _cmd_rename(args):
+    group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
+    state = gs.load_state(group_dir)
+    if not state["group_id"]:
+        raise ValueError(f"No group state found at {group_dir}.")
+    title = str(args.title or "").replace("\r", " ").replace("\n", " ").strip()[:80]
+    if not title:
+        raise ValueError("New title cannot be empty.")
+    evt = gs.append_event(group_dir, "group.rename", {"title": title, "by": args.by})
+    _print_json({"ok": True, "seq": evt["seq"], "title": title})
+    return 0
+
+
 def _cmd_disband(args):
     group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
     state = gs.load_state(group_dir)
@@ -384,8 +437,12 @@ def build_parser():
     p_init.add_argument("--group-id", default=None)
     p_init.add_argument("--title", default=None)
     p_init.add_argument("--announcement-title", default=None)
+    p_init.add_argument("--background", default=None, help="Context/problem statement so newcomers understand why this task exists.")
     p_init.add_argument("--goal", default=None)
+    p_init.add_argument("--scope", default=None, help="Modules/deliverables covered by this task.")
     p_init.add_argument("--acceptance", default=None)
+    p_init.add_argument("--phase", default=None, help="Current stage (e.g. 需求对齐 / 并行实现 / 独立审计).")
+    p_init.add_argument("--summary", default=None, help="One-line plain-language summary of current progress.")
     p_init.add_argument("--risk", default=None)
     p_init.add_argument("--lang", default=None)
     p_init.add_argument("--spec", default=None, help="Optional JSON file path or '-' for stdin.")
@@ -408,6 +465,7 @@ def build_parser():
     p_mem.add_argument("--terminal-id", default=None)
     p_mem.add_argument("--status", default=None)
     p_mem.add_argument("--tag", default=None)
+    p_mem.add_argument("--duty", default=None, help="One-line responsibility of this member in the task.")
     p_mem.add_argument("--seed", type=int, default=None)
     p_mem.add_argument("--announce", action="store_true", help="Append a system join notice.")
 
@@ -451,6 +509,21 @@ def build_parser():
     p_exp.add_argument("--format", choices=("html", "markdown"), default="html")
     p_exp.add_argument("--out", default="-", help="Output file path or '-' for stdout.")
 
+    p_brief = sub.add_parser("brief", help="Update the shared Task Brief (background/goal/scope/acceptance/phase/summary).")
+    p_brief.add_argument("--title", default=None)
+    p_brief.add_argument("--announcement-title", default=None)
+    p_brief.add_argument("--background", default=None)
+    p_brief.add_argument("--goal", default=None)
+    p_brief.add_argument("--scope", default=None)
+    p_brief.add_argument("--acceptance", default=None)
+    p_brief.add_argument("--phase", default=None)
+    p_brief.add_argument("--summary", default=None)
+    p_brief.add_argument("--risk", default=None)
+
+    p_ren = sub.add_parser("rename", help="Rename the group (works on active or disbanded groups).")
+    p_ren.add_argument("title", help="New group name.")
+    p_ren.add_argument("--by", default="boss")
+
     p_dis = sub.add_parser("disband", help="Disband the group and return targeted worktree/session cleanup commands.")
     p_dis.add_argument("--by", default="boss")
     p_dis.add_argument("--reason", default=None)
@@ -477,6 +550,8 @@ def main(argv=None):
         "status": _cmd_status,
         "stats": _cmd_stats,
         "show": _cmd_show,
+        "brief": _cmd_brief,
+        "rename": _cmd_rename,
         "export": _cmd_export,
         "disband": _cmd_disband,
     }

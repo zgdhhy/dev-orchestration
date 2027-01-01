@@ -25,6 +25,7 @@ export {
   clearGroupState,
   disbandGroup,
   readEvents,
+  renameGroup,
   type AppendOptions,
   type AppendResult,
   type DecisionResolveResult,
@@ -41,3 +42,10 @@ export {
   splitJsonStringChunks,
 } from './store/reducer'
 export { exportMarkdown, exportStandaloneHtml } from './store/export'
+export {
+  ARCHIVE_DIRNAME,
+  isSubGroupDir,
+  listProjectGroups,
+  ROOMS_DIRNAME,
+  type ListProjectGroupsOptions,
+} from './store/groups'

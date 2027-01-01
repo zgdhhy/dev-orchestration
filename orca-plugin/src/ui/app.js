@@ -24,30 +24,31 @@
   }
 
   function isNarrowViewport() {
-    return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth < 760
+    return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth < 820
   }
 
   function createContext(surface, orca, root, dom, initialDrawerOpen) {
     const ctx = {
       surface, orca, root, dom,
       state: null, currentGroupKey: null, groupEpoch: 0, requestSeq: 0,
-      explicitGroupDir: null, expectedPointerGroupId: null, lastEditorDocVersion: -1,
+      explicitGroupDir: null, selectedGroupDir: null, expectedPointerGroupId: null, lastEditorDocVersion: -1,
       editorPointerState: surface === 'editor' ? 'waiting' : 'ready',
       editorPointerEpoch: 0, editorErrorReason: null, workspaceLoadError: null,
+      projectName: '', primaryGroupDir: null, projectGroups: [],
+      groupsPaneOpen: true, headerRenaming: false,
       fetchInFlight: false, fetchDirty: false, fetchNeedAvatars: false,
       changeDebounceTimer: null, changeFirstQueuedAt: 0,
       avatarUriCache: new Map(), avatarRefetchAttempted: new Set(),
       perGroupCache: new Map(), groupDomPool: new Map(), snapshotByWorkspace: new Map(),
-      activeWorkspaceId: '', openDetailsSet: new Set(), pinnedOpen: false,
+      activeWorkspaceId: '', openDetailsSet: new Set(), pinnedOpen: false, pinnedTouchedByUser: false,
       draftVersion: 0, pendingClientMsgId: null, pendingClientMsgVersion: -1,
       sendPending: false, isComposing: false,
       msgNodes: new Map(), memberNodes: new Map(),
-      headerSig: '', pinnedSig: '', presenceSig: '', drawerMetaSig: '', emptySig: '',
+      headerSig: '', pinnedSig: '', presenceSig: '', drawerDetailSig: '', drawerMetaSig: '', emptySig: '',
+      selectedMemberId: null,
       drawerOpen: initialDrawerOpen, moreMenuOpen: false,
       modalOpen: false, modalGroupKey: null, modalReturnFocusEl: null, disbandPending: false,
       mentionState: { active: false, start: -1, query: '', matches: [], index: 0 },
-      filterState: { open: false, query: '', mode: 'all' },
-      preSearchAnchor: null, resetFilterScroll: false,
       followBottom: true, sentinelIntersecting: true, trustedInteracted: false,
       knownMessageIds: new Set(), unseenMessageIds: new Set(),
       lastAckedSeqByGroup: new Map(), markReadInFlightSeq: 0, markReadQueuedSeq: 0,
@@ -57,6 +58,9 @@
       historyWindow: UI.createEmptyHistoryWindow(),
       toastTimer: null, lastSavedEditorViewJson: '',
       computeGroupKey, getSnapshotRevision, isNarrowViewport,
+      getEffectiveGroupDir() {
+        return surface === 'editor' ? (ctx.explicitGroupDir || undefined) : (ctx.selectedGroupDir || undefined)
+      },
       isZhLang() {
         if (ctx.state && (ctx.state.lang === 'en' || ctx.state.lang === 'zh')) return ctx.state.lang !== 'en'
         if (orca && typeof orca.locale === 'string' && orca.locale) return !orca.locale.toLowerCase().startsWith('en')
@@ -69,9 +73,6 @@
       isImeEvent(e) {
         return Boolean(ctx.isComposing || (e && (e.isComposing || e.keyCode === 229 || e.which === 229)))
       },
-      isFiltering() {
-        return ctx.filterState.mode !== 'all' || ctx.filterState.query.trim().length > 0
-      },
       hasActiveGroup() {
         return Boolean(ctx.state && ctx.state.group_id && ctx.editorPointerState === 'ready')
       },
@@ -83,7 +84,7 @@
     const surface = (opts && opts.surface) === 'editor' ? 'editor' : 'panel'
     const orca = window.orca || null
     const root = document.getElementById('app')
-    const initialDrawerOpen = surface === 'editor' && (typeof window.innerWidth !== 'number' || window.innerWidth >= 760)
+    const initialDrawerOpen = surface === 'editor' && (typeof window.innerWidth === 'number' && window.innerWidth >= 1180)
     const dom = UI.mountSkeleton(root, surface, initialDrawerOpen)
     const ctx = createContext(surface, orca, root, dom, initialDrawerOpen)
 
@@ -118,6 +119,7 @@
       ctx.syncHeader()
       ctx.syncPinned()
       ctx.syncControlLabels()
+      if (typeof ctx.renderGroupsList === 'function') ctx.renderGroupsList()
       ctx.renderEmptyOrErrorState()
       ctx.syncPresenceBar()
       ctx.syncDrawer()
@@ -147,10 +149,18 @@
 
       ctx.state = nextSnap
       ctx.workspaceLoadError = null
+      if (surface === 'panel' && !incomingKey && !nextSnap.syncing && !nextSnap.workspaceError) {
+        ctx.selectedGroupDir = null
+        if (ctx.isNarrowViewport() && !ctx.groupsPaneOpen) {
+          ctx.groupsPaneOpen = true
+          ctx.syncGroupsPaneVisibility()
+        }
+      }
       ctx.syncDocLang()
       ctx.syncHeader()
       ctx.syncPinned()
       ctx.syncControlLabels()
+      if (typeof ctx.renderGroupsList === 'function') ctx.renderGroupsList()
 
       const scrollIntent = isGroupChange ? null : ctx.captureScrollIntent()
       const didMutate = ctx.syncStream()
@@ -212,7 +222,7 @@
 
       const myReqSeq = ++ctx.requestSeq
       const myPtrEpoch = expectedPtrEpoch !== undefined ? expectedPtrEpoch : ctx.editorPointerEpoch
-      const reqDir = surface === 'editor' ? ctx.explicitGroupDir : undefined
+      const reqDir = ctx.getEffectiveGroupDir()
 
       ctx.fetchInFlight = true
       try {
@@ -296,7 +306,10 @@
       ctx.expectedPointerGroupId = nextGid
       ctx.editorPointerState = 'ready'
       ctx.editorErrorReason = null
-      if (changedBinding) void fetchStateNow(true, ++ctx.editorPointerEpoch)
+      if (changedBinding) {
+        void fetchStateNow(true, ++ctx.editorPointerEpoch)
+        void ctx.fetchProjectGroups(false)
+      }
     }
 
     async function retryLoad() {
@@ -325,10 +338,12 @@
     }
 
     Object.assign(ctx, { applyState, queueStateFetch, fetchStateNow, handleEditorDocument, retryLoad })
+    if (typeof UI.initTooltip === 'function') UI.initTooltip()
     UI.bindScroll(ctx)
     UI.bindHistory(ctx)
     UI.bindCards(ctx)
     UI.bindChrome(ctx)
+    UI.bindGroups(ctx)
     UI.bindStream(ctx)
     UI.bindComposer(ctx)
     UI.bindExportOverlays(ctx)
@@ -338,6 +353,7 @@
     ctx.syncDocLang()
     ctx.syncHeader()
     ctx.syncControlLabels()
+    ctx.syncGroupsPaneVisibility()
     ctx.renderEmptyOrErrorState()
 
     if (orca && typeof orca.on === 'function' && surface !== 'editor') {
@@ -347,36 +363,49 @@
         if (nextWid && nextWid !== ctx.activeWorkspaceId) {
           ctx.requestSeq++
           ctx.activeWorkspaceId = nextWid
+          ctx.selectedGroupDir = null
           const rk = extractUiRepoKey(nextWid)
           const cachedSnap = ctx.snapshotByWorkspace.get(nextWid) || (rk ? ctx.snapshotByWorkspace.get(rk) : null)
           if (cachedSnap) {
             applyState(cachedSnap, true)
+            void ctx.fetchProjectGroups(false)
             return
           }
         } else if (nextWid) {
           ctx.activeWorkspaceId = nextWid
         }
         queueStateFetch(true, true)
+        void ctx.fetchProjectGroups(false)
       })
     }
 
     if (orca && orca.plugin && typeof orca.plugin.on === 'function') {
       orca.plugin.on('group.changed', (ev) => {
+        const isWorkspaceSwitch = Boolean(ev && ev.kind === 'workspace')
+        if (isWorkspaceSwitch && surface !== 'editor') {
+          ctx.selectedGroupDir = null
+        }
+        if (ev && (ev.kind === 'workspace' || ev.kind === 'rename' || ev.kind === 'disband' || ev.kind === 'content')) {
+          void ctx.fetchProjectGroups(false)
+        }
+        const activeDir = ctx.getEffectiveGroupDir()
         if (surface === 'editor') {
           if (ctx.editorPointerState !== 'ready' || !ctx.explicitGroupDir) return
           if (ev && ev.groupDir && ev.groupDir !== ctx.explicitGroupDir) return
+        } else if (!isWorkspaceSwitch && activeDir && ev && ev.groupDir && ev.groupDir !== activeDir) {
+          return
         }
         if (
-          ev && ctx.state && ctx.currentGroupKey && ev.groupKey === ctx.currentGroupKey &&
+          !isWorkspaceSwitch && ev && ctx.state && ctx.currentGroupKey && ev.groupKey === ctx.currentGroupKey &&
           typeof ev.revision === 'number' && typeof ctx.state.viewRevision === 'number' &&
           ev.revision <= ctx.state.viewRevision
         ) {
           return
         }
-        const needAv = !ctx.currentGroupKey ||
+        const needAv = isWorkspaceSwitch || !ctx.currentGroupKey ||
           Boolean(ev && ev.groupKey && ev.groupKey !== ctx.currentGroupKey) ||
           Boolean(ev && (ev.kind === 'avatars' || ev.kind === 'init'))
-        queueStateFetch(needAv, Boolean(ev && ev.kind === 'workspace'))
+        queueStateFetch(needAv, Boolean(ev && (ev.kind === 'workspace' || ev.kind === 'rename')))
       })
 
       orca.plugin.on('group.state', (nextState) => {
@@ -401,8 +430,10 @@
       } else {
         setInvalidEditorState(ctx.isZhLang() ? '当前视图缺少编辑器文档上下文。' : 'Editor document context is unavailable.', false)
       }
+      void ctx.fetchProjectGroups(false)
     } else {
       void fetchStateNow(true)
+      void ctx.fetchProjectGroups(false)
     }
   }
 })()

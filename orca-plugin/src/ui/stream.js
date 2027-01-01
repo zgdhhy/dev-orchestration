@@ -4,6 +4,7 @@
   const {
     ROLE_META,
     ICONS,
+    setTip,
     renderSenderSpecHtml,
     fmtTimeShort,
     fmtTimeFull,
@@ -16,36 +17,6 @@
 
   function bindStream(ctx) {
     const { dom } = ctx
-
-    function computeVisibleMessageIds(allMessages, members, byId) {
-      const rawQuery = ctx.filterState.query.trim().toLowerCase()
-      const filtering = ctx.isFiltering()
-      const visibleIds = new Set()
-      for (let i = 0; i < allMessages.length; i++) {
-        const msg = allMessages[i]
-        if (!filtering) {
-          visibleIds.add(msg.id)
-          continue
-        }
-        if (ctx.filterState.mode === 'decisions' && msg.type !== 'decision') continue
-        if (ctx.filterState.mode === 'mentions') {
-          if (msg.type !== 'message') continue
-          const hasRecordedMentions = Array.isArray(msg.mentions) && msg.mentions.length > 0
-          const hasParsedMentions = !hasRecordedMentions && tokenizeRichText(msg.text, members).some((t) => t.type === 'mention')
-          if (!hasRecordedMentions && !hasParsedMentions) continue
-        }
-        if (rawQuery) {
-          const sender = byId.get(msg.from || '') || { name: msg.from || '' }
-          const textHit = String(msg.text || '').toLowerCase().includes(rawQuery)
-          const titleHit = msg.type === 'decision' && String(msg.title || '').toLowerCase().includes(rawQuery)
-          const senderHit = msg.type !== 'system' && String(sender.name || '').toLowerCase().includes(rawQuery)
-          const metaHit = msg.meta && String(msg.meta).toLowerCase().includes(rawQuery)
-          if (!textHit && !titleHit && !senderHit && !metaHit) continue
-        }
-        visibleIds.add(msg.id)
-      }
-      return visibleIds
-    }
 
     function syncSystemRow(msg, isVis, isFirstVis, members, memberTokenSig, zh) {
       let didMutate = false
@@ -98,9 +69,14 @@
       const rm = ROLE_META[sender.role] || ROLE_META.worker
       const roleLabel = zh ? rm.zh : rm.en
       const isBoss = sender.role === 'boss'
-      const hoverInfo = [sender.name, sender.agent, [sender.model, sender.effort].filter(Boolean).join('/'), sender.worktree]
-        .filter(Boolean)
-        .join(' · ')
+      const isLead = sender.role === 'coordinator'
+      const isRight = isBoss || isLead
+      const hoverLines = [
+        [sender.name, roleLabel].filter(Boolean).join(' · '),
+        [sender.agent, [sender.model, sender.effort].filter(Boolean).join('/'), sender.worktree].filter(Boolean).join(' · '),
+        sender.duty ? (zh ? `职责：${sender.duty}` : `Scope: ${sender.duty}`) : '',
+      ].filter(Boolean)
+      const hoverInfo = hoverLines.join('\n')
       const shortTs = fmtTimeShort(msg.ts)
       const fullTs = fmtTimeFull(msg.ts)
       const avatarSrc = sender.avatarDataUri || ''
@@ -112,13 +88,15 @@
         row.setAttribute('data-msg-id', msg.id)
         row.innerHTML = `
           <div class="msg-gutter">
-            <button class="av-btn" type="button"></button>
+            <div class="av-stack">
+              <button class="av-btn" type="button"></button>
+              <span class="av-role-pill"></span>
+            </div>
             <div class="av-spacer"></div>
           </div>
           <div class="msg-col">
             <div class="msg-head">
               <button class="sender-name" type="button"></button>
-              <span class="role-tag"></span>
               <span class="sender-spec" hidden></span>
               <span class="meta-badge" hidden></span>
               <time class="sender-ts"></time>
@@ -131,9 +109,9 @@
           el: row,
           kind: msg.type,
           avBtn: row.querySelector('.av-btn'),
+          avRolePill: row.querySelector('.av-role-pill'),
           avSpacer: row.querySelector('.av-spacer'),
           senderBtn: row.querySelector('.sender-name'),
-          roleTag: row.querySelector('.role-tag'),
           specEl: row.querySelector('.sender-spec'),
           metaBadge: row.querySelector('.meta-badge'),
           tsEl: row.querySelector('.sender-ts'),
@@ -151,7 +129,7 @@
         didMutate = true
       }
 
-      const rowCls = `msg-row${isBoss ? ' is-boss' : ''}${isGrouped ? ' is-grouped' : ''}${isFirstVis ? ' is-first-visible' : ''}`
+      const rowCls = `msg-row${isRight ? ' is-right' : ''}${isBoss ? ' is-boss' : ''}${isLead ? ' is-lead' : ''}${isGrouped ? ' is-grouped' : ''}${isFirstVis ? ' is-first-visible' : ''}`
       if (entry.el.className !== rowCls) {
         entry.el.className = rowCls
         didMutate = true
@@ -163,36 +141,35 @@
 
       syncAvatarSlot(entry, entry.avBtn, avatarSrc, initialChar, 'av-img', 'av-fallback')
 
-      const headSig = `${sender.id}::${sender.name}::${sender.agent || ''}::${sender.model || ''}::${sender.effort || ''}::${rm.css}::${roleLabel}::${isBoss}::${hoverInfo}::${msg.meta || ''}::${shortTs}::${fullTs}`
+      const headSig = `${sender.id}::${sender.name}::${sender.agent || ''}::${sender.model || ''}::${sender.effort || ''}::${sender.duty || ''}::${rm.css}::${roleLabel}::${isBoss}::${isLead}::${hoverInfo}::${msg.meta || ''}::${shortTs}::${fullTs}`
       if (entry.headSig !== headSig) {
         entry.headSig = headSig
         entry.avBtn.disabled = isBoss
-        entry.avBtn.title = hoverInfo
+        setTip(entry.avBtn, hoverInfo)
         if (!isBoss) entry.avBtn.setAttribute('data-member-id', sender.id)
         else entry.avBtn.removeAttribute('data-member-id')
 
         entry.avSpacer.textContent = shortTs
-        entry.avSpacer.title = fullTs
+        setTip(entry.avSpacer, fullTs)
 
         entry.senderBtn.textContent = sender.name
         entry.senderBtn.disabled = isBoss
-        entry.senderBtn.title = hoverInfo
+        setTip(entry.senderBtn, hoverInfo)
         if (!isBoss) entry.senderBtn.setAttribute('data-member-id', sender.id)
         else entry.senderBtn.removeAttribute('data-member-id')
 
-        const hideDupRole = sender.name && sender.name.trim().toLowerCase() === roleLabel.trim().toLowerCase()
-        entry.roleTag.hidden = Boolean(hideDupRole)
-        entry.roleTag.className = `role-tag ${rm.css}`
-        entry.roleTag.textContent = roleLabel
+        entry.avRolePill.className = `av-role-pill ${rm.css}`
+        entry.avRolePill.textContent = roleLabel
 
         const specHtml = renderSenderSpecHtml(sender)
         if (specHtml) {
           entry.specEl.hidden = false
           entry.specEl.innerHTML = specHtml
-          entry.specEl.title = hoverInfo
+          setTip(entry.specEl, hoverInfo)
         } else {
           entry.specEl.hidden = true
           entry.specEl.innerHTML = ''
+          setTip(entry.specEl, '')
         }
 
         if (msg.meta) {
@@ -205,7 +182,7 @@
         }
 
         entry.tsEl.textContent = shortTs
-        entry.tsEl.title = fullTs
+        setTip(entry.tsEl, fullTs)
       }
 
       if (msg.type === 'decision') {
@@ -267,7 +244,6 @@
       if (!ctx.hasActiveGroup()) {
         dom.loadMoreWrap.hidden = true
         ctx.renderEmptyOrErrorState()
-        dom.searchCount.hidden = true
         return false
       }
 
@@ -280,8 +256,7 @@
       const memberTokenSig = members.map((m) => `${m.id}:${m.name}:${m.role}`).join('|')
       const disbanded = Boolean(ctx.state.disbanded)
 
-      // Track newly arrived readable incoming messages for Jump Pill
-      const currentlyAtBottom = ctx.isAtBottom() && !ctx.isFiltering() && ctx.isPanelActuallyVisible()
+      const currentlyAtBottom = ctx.isAtBottom() && ctx.isPanelActuallyVisible()
       for (let i = 0; i < allMessages.length; i++) {
         const m = allMessages[i]
         if (!ctx.knownMessageIds.has(m.id)) {
@@ -293,16 +268,6 @@
             ctx.unseenMessageIds.add(m.id)
           }
         }
-      }
-
-      const filtering = ctx.isFiltering()
-      const visibleIds = computeVisibleMessageIds(allMessages, members, byId)
-
-      if (filtering) {
-        dom.searchCount.hidden = false
-        dom.searchCount.textContent = `${visibleIds.size} / ${allMessages.length}`
-      } else {
-        dom.searchCount.hidden = true
       }
 
       if (allMessages.length === 0) {
@@ -321,25 +286,6 @@
         return false
       }
 
-      if (filtering && visibleIds.size === 0) {
-        const sig = `no-match::${zh}`
-        dom.loadMoreWrap.hidden = true
-        dom.msgList.hidden = true
-        dom.emptyState.hidden = false
-        if (ctx.emptySig !== sig) {
-          ctx.emptySig = sig
-          dom.emptyState.innerHTML = `
-            <div class="empty-icon">${ICONS.search}</div>
-            <h3>${zh ? '未找到匹配消息' : 'No matching messages'}</h3>
-            <p>${zh ? '当前筛选条件下没有命中消息，可调整关键词或重置筛选。' : 'No messages match your current search or filter.'}</p>
-            <div class="empty-acts">
-              <button class="btn-sec" data-empty-act="clear-filter" type="button">${zh ? '重置筛选' : 'Clear filters'}</button>
-            </div>
-          `
-        }
-        return true
-      }
-
       dom.emptyState.hidden = true
       ctx.emptySig = ''
       dom.msgList.hidden = false
@@ -355,26 +301,17 @@
       }
 
       let prevVisibleMsg = null
-      let prevVisibleStreamIdx = -2
-      let seenAnyVisible = false
       const rowData = { members, byId, decById, msgById, memberTokenSig, disbanded, zh }
 
       for (let i = 0; i < allMessages.length; i++) {
         const msg = allMessages[i]
-        const isVis = visibleIds.has(msg.id)
-        const isFirstVis = isVis && !seenAnyVisible
-        // Group ONLY when consecutive in raw stream AND both visible
-        const isGrouped = isVis && prevVisibleMsg !== null && prevVisibleStreamIdx === i - 1 && canGroupMessages(prevVisibleMsg, msg)
-
-        if (isVis) {
-          seenAnyVisible = true
-          prevVisibleMsg = msg
-          prevVisibleStreamIdx = i
-        }
+        const isFirstVis = i === 0
+        const isGrouped = prevVisibleMsg !== null && canGroupMessages(prevVisibleMsg, msg)
+        prevVisibleMsg = msg
 
         const res = msg.type === 'system'
-          ? syncSystemRow(msg, isVis, isFirstVis, members, memberTokenSig, zh)
-          : syncMessageRow(msg, isVis, isFirstVis, isGrouped, rowData)
+          ? syncSystemRow(msg, true, isFirstVis, members, memberTokenSig, zh)
+          : syncMessageRow(msg, true, isFirstVis, isGrouped, rowData)
         if (res.didMutate) didMutate = true
 
         if (dom.msgList.children[i] !== res.entry.el) {
@@ -387,7 +324,7 @@
       return didMutate
     }
 
-    Object.assign(ctx, { computeVisibleMessageIds, syncSystemRow, syncMessageRow, syncStream })
+    Object.assign(ctx, { syncSystemRow, syncMessageRow, syncStream })
   }
 
   UI.bindStream = bindStream

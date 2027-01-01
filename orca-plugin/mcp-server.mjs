@@ -299,12 +299,12 @@ function expandAndExtractMentions(text, membersMap) {
 const TOOLS = [
   {
     name: 'group_post',
-    description: 'Post a concise milestone update, reply to @mention, blocker, or delivery summary into the active Project Group Chat.',
+    description: 'Post a self-contained, outsider-readable milestone update, immediate reply to a Boss @mention, blocker, or delivery summary into the active Project Group Chat. Supports Markdown and @mentions. Prefer matching the group language and explaining what changed, why, and the visible impact in plain language (put commit hashes, branch codes, and test commands in the collapsible evidence array).',
     inputSchema: {
       type: 'object',
       properties: {
         from: { type: 'string', description: 'Member ID (defaults to ORCA_GROUP_MEMBER).' },
-        text: { type: 'string', description: 'Concise message text (supports @nickname and @{member_id}).' },
+        text: { type: 'string', description: 'Self-contained Markdown message text (supports @nickname and @{member_id}).' },
         evidence: { type: 'array', items: { type: 'string' }, description: 'Optional test/verification evidence lines.' },
         rationale: { type: 'array', items: { type: 'string' }, description: 'Optional collapsible rationale bullets.' },
         meta: { type: 'string', description: 'Optional short tag such as "✓ 已交付" or "⚠ 卡点".' },
@@ -315,15 +315,33 @@ const TOOLS = [
   },
   {
     name: 'group_status',
-    description: 'Update your live status badge in the active Project Group Chat.',
+    description: 'Update your live status badge (and optional responsibility/duty description) in the active Project Group Chat.',
     inputSchema: {
       type: 'object',
       properties: {
         member: { type: 'string', description: 'Member ID (defaults to ORCA_GROUP_MEMBER).' },
         status: { type: 'string', description: 'Short status such as 工作中 / 已交付 / 卡点.' },
+        duty: { type: 'string', description: 'Optional one-line description of what this member owns in the task.' },
         group_dir: { type: 'string' },
       },
       required: ['status'],
+    },
+  },
+  {
+    name: 'group_brief',
+    description: 'Update the shared Task Brief (background, goal, scope, acceptance, current phase, and one-line progress summary) so anyone opening the Project Group Chat immediately understands the task context and current progress.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Optional updated group title.' },
+        background: { type: 'string', description: 'Why this task is needed (context/problem statement).' },
+        goal: { type: 'string', description: 'Primary objective of the task.' },
+        scope: { type: 'string', description: 'Modules/deliverables in scope.' },
+        acceptance: { type: 'string', description: 'Clear acceptance criteria.' },
+        phase: { type: 'string', description: 'Current stage, e.g. 需求对齐 / 方案评审 / 并行实现 / 独立审计 / 已交付.' },
+        summary: { type: 'string', description: 'Plain-language one-sentence summary of current progress.' },
+        group_dir: { type: 'string' },
+      },
     },
   },
   {
@@ -379,8 +397,21 @@ async function handleToolCall(name, args = {}) {
   if (name === 'group_status') {
     const member = resolveMember(args.member, members, 'member')
     const status = String(args.status || '')
-    const evt = await appendEvent(groupDir, 'member.upsert', { id: member, status }, expectedGroup)
+    const payload = { id: member, status }
+    if (typeof args.duty === 'string' && args.duty.trim()) payload.duty = args.duty.trim()
+    const evt = await appendEvent(groupDir, 'member.upsert', payload, expectedGroup)
     return { ok: true, seq: evt.seq, member, status }
+  }
+
+  if (name === 'group_brief') {
+    const fields = ['title', 'background', 'goal', 'scope', 'acceptance', 'phase', 'summary']
+    const payload = {}
+    for (const f of fields) {
+      if (typeof args[f] === 'string') payload[f] = args[f].trim()
+    }
+    if (Object.keys(payload).length === 0) throw new Error('Specify at least one brief field (background, goal, scope, acceptance, phase, summary, or title)')
+    const evt = await appendEvent(groupDir, 'group.update', payload, expectedGroup)
+    return { ok: true, seq: evt.seq, updated: payload }
   }
 
   if (name === 'group_decision') {

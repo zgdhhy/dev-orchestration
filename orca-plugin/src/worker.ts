@@ -2,7 +2,8 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
-  DisbandInput, ExportArchiveInput, GroupStateSnapshot, LivePresence, ResolveDecisionInput, SendMessageInput,
+  DisbandInput, ExportArchiveInput, GroupStateSnapshot, LivePresence, ProjectGroupSummary,
+  RenameGroupInput, ResolveDecisionInput, SendMessageInput,
 } from './protocol'
 import {
   createRemoteBridge, defaultRunSsh, makeRemoteGroupNotice, parseSshHostMap,
@@ -11,7 +12,7 @@ import {
 import { defaultRunOrcaCli, type RouterDeps } from './router'
 import {
   capMessagesForBudget, computeUnreadCount, conflictError, defaultStateRoot,
-  loadState, POINTER_FILENAME, resolveGroupDir, workspaceHash,
+  listProjectGroups, loadState, POINTER_FILENAME, resolveGroupDir, workspaceHash,
 } from './store'
 import { createExportCache, handleGroupExport } from './worker-export'
 import { createTransportController } from './worker-transport'
@@ -26,7 +27,7 @@ interface ActiveRuntime {
   setCliRunner?: (fn: RouterDeps['runOrcaCli']) => void
   setSshRunner?: (fn: SshRunner) => void
 }
-type GroupChangedKind = 'content' | 'presence' | 'disband' | 'workspace'
+type GroupChangedKind = 'content' | 'presence' | 'disband' | 'workspace' | 'rename'
 
 const REMOTE_REVALIDATE_COOLDOWN_MS = 1_500
 const PARSED_CACHE_LIMIT = 12
@@ -153,7 +154,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const remoteNote = rb ? ` [${makeRemoteGroupNotice(rb.target.sshTarget, rb.target.environment)}]` : ''
         tooltip = `${state.title || 'Project Group'}${remoteNote} — ${state.members.length} members, ${openDecisions} open decisions`
       }
-      await orca.host.call('statusBar.update', { id: 'group-status', text: text.slice(0, 64), tone, tooltip: tooltip.slice(0, 256), visible: true })
+      await orca.host.call('statusBar.update', { id: 'group-status', icon: 'layers', text: text.slice(0, 64), tone, tooltip: tooltip.slice(0, 256), visible: true })
     } catch { /* headless/test host */ }
   }
 
@@ -193,10 +194,37 @@ export default function activate(orca: OrcaWorkerApi): void {
     loadStateCached, invalidateParsedCache, watchGroupDir: (gdir) => watchers.watch(gdir),
     waitForFocusedWorkspace, waitForInitialWorkspace,
   })
+  async function listGroupsForDir(targetDir: string | null): Promise<ProjectGroupSummary[]> {
+    if (!targetDir) return []
+    const parentName = path.basename(path.dirname(targetDir))
+    const primaryDir = (parentName === 'archive' || parentName === 'rooms')
+      ? path.dirname(path.dirname(targetDir))
+      : targetDir
+    const raw = listProjectGroups(primaryDir, {
+      loadStateFn: (dir) => loadStateCached(dir),
+      getUnreadCount: (s) => {
+        const key = s.groupKey
+        const lastRead = key ? (readCursorCache.get(key) ?? 0) : 0
+        return s.active ? computeUnreadCount(s, lastRead) : 0
+      },
+    })
+    return Promise.all(raw.map(async (g) => {
+      if (!g.active || readCursorCache.has(g.groupKey)) return g
+      const lastRead = await readStoredSeq(readCursorCache, 'lastReadSeq', g.groupKey)
+      const st = loadStateCached(g.groupDir)
+      return { ...g, unreadCount: computeUnreadCount(st, lastRead) }
+    }))
+  }
+
+  async function listGroupsForActive(): Promise<ProjectGroupSummary[]> {
+    await waitForFocusedWorkspace()
+    return listGroupsForDir(active.groupDir)
+  }
+
   const transport = createTransportController({
     orca, active, isDisposed: () => disposed, getRouterDeps: routerDeps, getRemoteBridge: () => remoteBridge,
     getAutoCcCoordinator: () => autoCcCoordinator, resolveTrustedGroup: (dir) => workspaces.resolveTrustedGroup(dir),
-    computeState, broadcastState: (target, kind) => broadcastState(target, kind), expectedKey, invalidateParsedCache,
+    computeState, listProjectGroups: listGroupsForActive, broadcastState: (target, kind) => broadcastState(target, kind), expectedKey, invalidateParsedCache,
   })
 
   function applyActiveWorkspaceState(next: Partial<ActiveWorkspaceState> & { groupDir: string | null; remote: RemoteBinding | null }): void {
@@ -296,6 +324,35 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (req.includeAvatars === false) state = { ...state, members: state.members.map(({ avatarDataUri: _drop, ...m }) => m) }
       return capMessagesForBudget(state, req.limit, req.beforeSeq)
     }),
+    orca.panels.handle('group.listGroups', async (input) => {
+      const req = (input || {}) as { groupDir?: string; forceRefresh?: boolean }
+      if (req.groupDir) {
+        const binding = await workspaces.resolveTrustedGroup(req.groupDir)
+        if (binding) {
+          const groups = await listGroupsForDir(binding.gdir)
+          const wsRoot = binding.state.workspace_root || binding.workspacePaths[0] || null
+          return {
+            ok: true,
+            projectName: wsRoot ? path.basename(wsRoot) : '',
+            workspaceRoot: wsRoot,
+            primaryGroupDir: binding.gdir,
+            groups,
+          }
+        }
+      }
+      if (req.forceRefresh) { workspaces.clearHostCaches(); await syncActiveWorkspace(null, null, true) }
+      const groups = await listGroupsForActive()
+      const projectName = active.canonicalRepoRoot ? path.basename(active.canonicalRepoRoot)
+        : active.workspacePath ? path.basename(active.workspacePath) : ''
+      return {
+        ok: true,
+        projectName,
+        workspaceRoot: active.canonicalRepoRoot || active.workspacePath,
+        primaryGroupDir: active.groupDir,
+        groups,
+      }
+    }),
+    orca.panels.handle('group.renameGroup', (input) => transport.renameGroup(input as RenameGroupInput)),
     orca.panels.handle('group.markRead', async (input) => {
       const req = (input || {}) as { seq?: number; groupKey?: string; groupDir?: string }
       if (typeof req.seq !== 'number' || !Number.isSafeInteger(req.seq) || req.seq < 0) throw invalidParams('markRead.seq must be a non-negative safe integer')

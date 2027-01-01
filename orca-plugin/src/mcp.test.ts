@@ -63,16 +63,17 @@ test('mcp-server.mjs exposes group tools and appends atomically to shared events
         { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
         { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
         { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'group_post', arguments: { text: '收到任务，正在处理并同步 @{owner}', evidence: ['pytest 8/8'] } } },
-        { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'group_status', arguments: { status: '已交付' } } },
-        { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'group_decision', arguments: { title: '发布确认', text: '是否立即发布？', options: ['发布', '暂缓'] } } },
-        { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'group_read', arguments: { since: 0 } } },
+        { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'group_status', arguments: { status: '已交付', duty: '负责鉴权模块联调' } } },
+        { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'group_brief', arguments: { phase: '独立审计', summary: '已完成联调并进入独立审计' } } },
+        { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'group_decision', arguments: { title: '发布确认', text: '是否立即发布？', options: ['发布', '暂缓'] } } },
+        { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'group_read', arguments: { since: 0 } } },
       ],
       { DEV_ORCHESTRATION_GROUP_DIR: groupDir, DEV_ORCHESTRATION_GROUP_MEMBER: 'w1' }
     )
 
-    assert.equal(res.length, 6)
+    assert.equal(res.length, 7)
     const tools = ((res[1].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name)
-    assert.deepEqual(tools, ['group_post', 'group_status', 'group_decision', 'group_read'])
+    assert.deepEqual(tools, ['group_post', 'group_status', 'group_brief', 'group_decision', 'group_read'])
 
     const state = loadState(groupDir)
     const posted = state.messages.find((m) => m.type === 'message' && m.from === 'w1')
@@ -80,6 +81,9 @@ test('mcp-server.mjs exposes group tools and appends atomically to shared events
     assert.ok(posted.text.includes('@林深'))
     assert.deepEqual(posted.mentions, ['owner'])
     assert.equal(state.members.find((m) => m.id === 'w1')?.status, '已交付')
+    assert.equal(state.members.find((m) => m.id === 'w1')?.duty, '负责鉴权模块联调')
+    assert.equal(state.phase, '独立审计')
+    assert.equal(state.summary, '已完成联调并进入独立审计')
     assert.equal(state.decisions.length, 1)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })

@@ -50,8 +50,12 @@ export function emptyState(groupDir: string | null = null): GroupStateSnapshot {
     group_id: null,
     title: '',
     announcement_title: '',
+    background: '',
     goal: '',
+    scope: '',
     acceptance: '',
+    phase: '',
+    summary: '',
     risk: 'standard',
     lang: 'zh',
     workspace_root: null,
@@ -93,11 +97,15 @@ export function reduceEvents(events: readonly StreamEvent[], groupDir: string | 
       state.group_id = typeof data.group_id === 'string' && data.group_id ? data.group_id : null
       state.title = String(data.title || '')
       state.announcement_title = String(data.announcement_title || '')
+      state.background = String(data.background || '')
       state.goal = String(data.goal || '')
+      state.scope = String(data.scope || '')
       state.acceptance = String(data.acceptance || '')
+      state.phase = String(data.phase || '')
+      state.summary = String(data.summary || '')
       state.risk = normalizeRisk(data.risk)
       const explicitLang = String(data.lang || '').toLowerCase()
-      state.lang = explicitLang === 'en' ? 'en' : explicitLang === 'zh' ? 'zh' : CJK_RE.test(`${state.title} ${state.goal}`) ? 'zh' : 'en'
+      state.lang = explicitLang === 'en' ? 'en' : explicitLang === 'zh' ? 'zh' : CJK_RE.test(`${state.title} ${state.goal} ${state.background}`) ? 'zh' : 'en'
       state.workspace_root = typeof data.workspace_root === 'string' && data.workspace_root ? data.workspace_root : null
       state.created_at = ts
       membersMap.clear()
@@ -108,6 +116,19 @@ export function reduceEvents(events: readonly StreamEvent[], groupDir: string | 
       worktreesSet.clear()
       state.messages = []
       state.receipts = {}
+    } else if (evt.type === 'group.rename') {
+      const nextTitle = String(data.title || '').trim()
+      if (nextTitle) state.title = nextTitle
+    } else if (evt.type === 'group.update') {
+      if (typeof data.title === 'string' && data.title.trim()) state.title = data.title.trim()
+      if (typeof data.announcement_title === 'string') state.announcement_title = data.announcement_title.trim()
+      if (typeof data.background === 'string') state.background = data.background.trim()
+      if (typeof data.goal === 'string') state.goal = data.goal.trim()
+      if (typeof data.scope === 'string') state.scope = data.scope.trim()
+      if (typeof data.acceptance === 'string') state.acceptance = data.acceptance.trim()
+      if (typeof data.phase === 'string') state.phase = data.phase.trim()
+      if (typeof data.summary === 'string') state.summary = data.summary.trim()
+      if (data.risk) state.risk = normalizeRisk(data.risk)
     } else if (evt.type === 'member.upsert') {
       const id = String(data.id || '').trim()
       if (!id) continue
@@ -126,6 +147,7 @@ export function reduceEvents(events: readonly StreamEvent[], groupDir: string | 
           terminal_id: String(data.terminal_id || '').trim(),
           status: String(data.status || '').trim(),
           tag: String(data.tag || '').trim(),
+          duty: String(data.duty || data.task || '').trim(),
           avatar: String(data.avatar || '').trim(),
         }
         membersMap.set(id, m)
@@ -137,6 +159,11 @@ export function reduceEvents(events: readonly StreamEvent[], groupDir: string | 
           if (f in data && data[f] !== null && data[f] !== undefined) {
             m[f] = String(data[f]).trim()
           }
+        }
+        if ('duty' in data && data.duty !== null && data.duty !== undefined) {
+          m.duty = String(data.duty).trim()
+        } else if ('task' in data && data.task !== null && data.task !== undefined) {
+          m.duty = String(data.task).trim()
         }
       }
       if (m.dispatch_id) dispatchesSet.add(m.dispatch_id)
