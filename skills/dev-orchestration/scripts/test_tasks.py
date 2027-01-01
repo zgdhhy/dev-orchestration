@@ -18,15 +18,28 @@ def test_review_policy():
         checks["Optional lint"] = extra
         assert verdict(gate, report) == "pass"
     for severity in ("P2", "P3", "P1", "P0"):
-        report["findings"] = [dict(severity=severity, detail="finding from additional inspection")]
+        finding = dict(severity=severity, detail="finding from additional inspection")
+        if severity in ("P0", "P1"):
+            finding.update(evidence="reproduced in test log", fix="guard the null input")
+        report["findings"] = [finding]
         assert verdict(gate, report) == ("fail" if severity in ("P0", "P1") else "pass")
+    for missing in ("evidence", "fix"):
+        incomplete = dict(severity="P1", detail="blocking defect", evidence="reproduced", fix="add guard")
+        incomplete.pop(missing)
+        report["findings"] = [incomplete]
+        try:
+            verdict(gate, report)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"P1 finding without {missing} must be rejected")
     report["findings"] = []
 
     checks["Windows smoke test"] = dict(status="na", evidence="macOS host without a Windows runner")
     assert verdict(gate, report) == "pass"
     skipped = {key: dict(status="na", evidence="no runner available") for key in required}
     assert verdict(gate, dict(report, checks=skipped)) == "unverified"
-    assert verdict(gate, dict(report, checks=skipped, findings=[dict(severity="P0", detail="data loss")])) == "fail"
+    assert verdict(gate, dict(report, checks=skipped, findings=[dict(severity="P0", detail="data loss", evidence="reproduced", fix="rollback")])) == "fail"
     for status in ("pass", "na"):
         for evidence in (None, "", "  ", 1):
             checks["Windows smoke test"] = dict(status=status, evidence=evidence)
@@ -144,10 +157,14 @@ def test_review_cli():
         assert review_call(limited) == {"verdict": "pass", "limitations": {key: limitation}}
         limited["checks"][key].pop("evidence")
         assert review_call(limited) == {"verdict": "unverified"}
-        for k, v in [("revision", "old"), ("reviewer", "worker-session-id"), ("reviewer", "worker-session-id ")]:
+        for k, v in [("revision", "old"), ("reviewer", "worker-session-id"), ("reviewer", "worker-session-id "),
+                     ("reviewer_session_id", ""), ("reviewer_session_id", " sess_1 ")]:
             review_call(dict(report, **{k: v}), True)
-        report["findings"] = [dict(severity="P1", detail="simulated defect")]
+        assert review_call(dict(report, reviewer_session_id="sess_auditor_1")) == {"verdict": "pass"}
+        report["findings"] = [dict(severity="P1", detail="simulated defect", evidence="reproduced", fix="patch it")]
         assert review_call(report) == {"verdict": "fail"}
+        report["findings"] = [dict(severity="P1", detail="simulated defect")]
+        review_call(report, True)
         report["findings"] = []
         report["checks"]["Requirement Verification"]["status"] = "fail"
         assert review_call(report) == {"verdict": "fail"}

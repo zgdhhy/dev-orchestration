@@ -1,0 +1,85 @@
+{
+  "review": [
+    {
+      "id": "standard-review-passes",
+      "gate": {"kind": "general", "required": ["Deliverable Review", "Requirement Verification"], "developers": ["w1"], "revision": "r1"},
+      "report": {
+        "reviewer": "aud1", "revision": "r1",
+        "checks": {"Deliverable Review": {"status": "pass", "evidence": "inspected output"}, "Requirement Verification": {"status": "pass", "evidence": "checked criteria"}},
+        "findings": []
+      },
+      "expect": {"verdict": "pass"}
+    },
+    {
+      "id": "p1-finding-blocks-delivery",
+      "gate": {"kind": "code", "required": ["Code Review", "Acceptance Testing"], "developers": ["w1"], "revision": "r1"},
+      "report": {
+        "reviewer": "aud1", "revision": "r1",
+        "checks": {"Code Review": {"status": "pass", "evidence": "reviewed diff"}, "Acceptance Testing": {"status": "pass", "evidence": "tests green"}},
+        "findings": [{"severity": "P1", "detail": "regression in login", "evidence": "reproduced test log", "fix": "restore guard"}]
+      },
+      "expect": {"verdict": "fail"}
+    },
+    {
+      "id": "p1-without-evidence-or-fix-is-rejected",
+      "gate": {"kind": "code", "required": ["Code Review", "Acceptance Testing"], "developers": ["w1"], "revision": "r1"},
+      "report": {
+        "reviewer": "aud1", "revision": "r1",
+        "checks": {"Code Review": {"status": "pass", "evidence": "reviewed diff"}, "Acceptance Testing": {"status": "pass", "evidence": "tests green"}},
+        "findings": [{"severity": "P1", "detail": "regression in login"}]
+      },
+      "expect": {"reject": true}
+    },
+    {
+      "id": "all-na-is-unverified",
+      "gate": {"kind": "general", "required": ["Deliverable Review", "Requirement Verification"], "developers": ["w1"], "revision": "r1"},
+      "report": {
+        "reviewer": "aud1", "revision": "r1",
+        "checks": {"Deliverable Review": {"status": "na", "evidence": "no access"}, "Requirement Verification": {"status": "na", "evidence": "no access"}},
+        "findings": []
+      },
+      "expect": {"verdict": "unverified"}
+    },
+    {
+      "id": "p2-p3-findings-never-block",
+      "gate": {"kind": "general", "required": ["Deliverable Review", "Requirement Verification"], "developers": ["w1"], "revision": "r1"},
+      "report": {
+        "reviewer": "aud1", "revision": "r1",
+        "checks": {"Deliverable Review": {"status": "pass", "evidence": "inspected"}, "Requirement Verification": {"status": "pass", "evidence": "checked"}},
+        "findings": [{"severity": "P2", "detail": "naming nit"}, {"severity": "P3", "detail": "legacy warning"}]
+      },
+      "expect": {"verdict": "pass"}
+    },
+    {
+      "id": "reviewer-must-be-fresh-and-not-a-developer",
+      "gate": {"kind": "code", "required": ["Code Review", "Acceptance Testing"], "developers": ["w1"], "revision": "r1"},
+      "report": {
+        "reviewer": "w1", "revision": "r1",
+        "checks": {"Code Review": {"status": "pass", "evidence": "reviewed diff"}, "Acceptance Testing": {"status": "pass", "evidence": "tests green"}},
+        "findings": []
+      },
+      "expect": {"reject": true}
+    }
+  ],
+  "ledger": {
+    "records": [
+      {"task": "t1", "role": "worker", "difficulty": "medium", "agent": "a", "model": "m1", "effort": "medium", "rework_rounds": 0, "audit_verdict": "pass", "p0_p1_count": 0, "escalated": false},
+      {"task": "t2", "role": "worker", "difficulty": "medium", "agent": "a", "model": "m1", "effort": "medium", "rework_rounds": 2, "audit_verdict": "fail", "p0_p1_count": 1, "escalated": true}
+    ],
+    "expect": {"total_records": 2, "group": {"agent": "a", "model": "m1", "difficulty": "medium", "dispatches": 2, "avg_rework_rounds": 1.0, "audit_pass_rate": 0.5, "p0_p1_total": 1, "escalations": 1}}
+  },
+  "doc_contract": [
+    {
+      "file": "skills/dev-orchestration/SKILL.md",
+      "must_contain": ["Dynamic Re-planning", "Stop-loss", "handoff", "ledger"]
+    },
+    {
+      "file": "skills/dev-orchestration/workflow.md",
+      "must_contain": ["group_chat.py handoff", "ledger.py", "evidence", "fix"]
+    },
+    {
+      "file": "skills/dev-orchestration/group-chat.md",
+      "must_contain": ["handoff", "interrupt", "throttl"]
+    }
+  ]
+}

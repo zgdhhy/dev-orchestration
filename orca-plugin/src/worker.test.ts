@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import type { DisbandOutput, ExportArchiveOutput, GroupStateSnapshot, ResolveDecisionOutput, SendMessageOutput } from './protocol'
 import { parseSshHostMap, resolveRemoteTarget, isValidSshTarget } from './remote'
-import { defaultRunOrcaCli } from './router'
+import { defaultRunOrcaCli, resetInterruptThrottle } from './router'
 import { appendEvent, exportMarkdown, loadState, POINTER_FILENAME, readEvents, resolveGroupDir, writeWorkspacePointer } from './store'
 import * as main from './worker'
 
@@ -452,6 +452,37 @@ test('explicit @mention of the Coordinator is delivered exactly once (no direct 
   addressed.length = 0
   await worker.request('group.sendMessage', { groupDir, text: '@林深 @alias 请复核' })
   assert.deepEqual(addressed, ['run:run_012'])
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('rapid boss messages coalesce into the urgent queue after the interrupt throttle fills', async () => {
+  resetInterruptThrottle()
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-group-worker-throttle-'))
+  const wsRoot = path.join(tempRoot, 'repo')
+  const stateRoot = path.join(tempRoot, 'state')
+  fs.mkdirSync(wsRoot, { recursive: true })
+  const groupDir = resolveGroupDir(wsRoot, { stateRoot })!
+  await seedGroup(groupDir, wsRoot)
+
+  const host = makeHost(wsRoot, stateRoot)
+  worker = await mountWorker(main, { host })
+  const targetCalls: string[][] = []
+  main.setTestCliRunner(async (args) => {
+    if (args.includes('dispatch:ctx_work01')) {
+      targetCalls.push(args)
+      return cliOk
+    }
+    return cliFail
+  })
+
+  for (const text of ['@夏禾 第一条', '@夏禾 第二条', '@夏禾 第三条']) {
+    await worker.request('group.sendMessage', { groupDir, text })
+  }
+  const interrupts = targetCalls.filter((c) => c.includes('--interrupt'))
+  const queued = targetCalls.filter((c) => !c.includes('--interrupt') && c.includes('--priority') && c.includes('urgent'))
+  assert.equal(interrupts.length, 2)
+  assert.equal(queued.length, 1)
+  resetInterruptThrottle()
   assert.deepEqual(worker.refusals, [])
 })
 

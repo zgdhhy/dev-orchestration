@@ -64,15 +64,9 @@
 
 ### 如何决定审查力度
 
-主控按出错后果选择审查方式，组队人数不影响分档；用户明确要求的独立审查和必测项始终保留。
+主控按出错后果选择审查方式，组队人数不影响分档；用户明确要求的独立审查和必测项始终保留。风险分级表以 [SKILL.md](skills/dev-orchestration/SKILL.md#verification-by-delivery-risk) 为唯一来源。
 
-| 风险 | 常见任务 | 验证方式 |
-|---|---|---|
-| 低 | 只读调研、项目检视、文档和局部机械修改 | 主控逐项核验证据并自检报告 |
-| 中 | 常规功能、脚本开发、模块集成 | 一名独立审查员核对验收标准、关键改动和测试结果 |
-| 高 | 破坏性操作、权限、安全、数据迁移、核心架构 | 高能力模型全面独立审查，安全环境复现关键路径和失败场景 |
-
-必测项失败、有证据的 P0 安全/数据风险、可复现的范围内功能错误或明确违反验收标准（P1）会阻断交付；环境受限项可记 `na` 并随交付说明未测范围与风险。常规审查后的局部小修可由主控附证据闭环，高风险返修须重新独立审查，自动返修最多两轮。门禁、状态与返修细则见[审查与返修流程](skills/dev-orchestration/workflow.md#4-risk-based-review--deterministic-revision-taskspy)。
+必测项失败、有证据的 P0 安全/数据风险、可复现的范围内功能错误或明确违反验收标准（P1）会阻断交付；环境受限项可记 `na` 并随交付说明未测范围与风险。常规审查后的局部小修可由主控附证据闭环，高风险返修须重新独立审查，自动返修最多两轮；两轮用尽后触发止损，由参谋或决策卡升级处理。门禁、状态与返修细则见[审查与返修流程](skills/dev-orchestration/workflow.md#4-risk-based-review--deterministic-revision-taskspy)。
 
 Orca 自身的会话、任务历史及用户交付物由相应客户端或项目管理。
 
@@ -90,12 +84,13 @@ python3 -B skills/dev-orchestration/scripts/test_plan.py
 python3 -B skills/dev-orchestration/scripts/test_sessions.py
 python3 -B skills/dev-orchestration/scripts/test_avatar.py
 python3 -B skills/dev-orchestration/scripts/test_group_chat.py
+python3 -B evals/run_evals.py
 orca plugin validate ./orca-plugin --json
 orca plugin test ./orca-plugin --json
 orca plugin check ./orca-plugin --json
 ```
 
-预期输出为 `isolated workflow OK`、`orca plan OK`、`session cleanup OK`、`dual-engine avatar generator OK`、`group chat stream & exporter OK`，且 `orca-plugin` 的 `validate` / `test` / `check` 均为 `"ok": true`。
+预期输出为 `isolated workflow OK`、`orca plan OK`、`session cleanup OK`、`dual-engine avatar generator OK`、`group chat stream & exporter OK`、`orchestration evals OK`，且 `orca-plugin` 的 `validate` / `test` / `check` 均为 `"ok": true`。
 
 ---
 
@@ -128,6 +123,8 @@ orca plugin check ./orca-plugin --json
 | [skills/dev-orchestration/scripts/filelock.py](skills/dev-orchestration/scripts/filelock.py) | 跨平台排他文件/目录锁（POSIX `fcntl` + Windows `msvcrt`） |
 | [skills/dev-orchestration/scripts/avatar.py](skills/dev-orchestration/scripts/avatar.py) | 离线双引擎随机 SVG 头像生成器（`mix` / `lorelei` / `nice` 与 `--skip-existing`） |
 | [skills/dev-orchestration/scripts/plan.py](skills/dev-orchestration/scripts/plan.py) | Orca 按需目录发现、本机授权管理与派发参数校验 |
+| [skills/dev-orchestration/scripts/ledger.py](skills/dev-orchestration/scripts/ledger.py) | 本机编排结果台账（追加记录与按模型/难度聚合报告），为画像调整与评测提供证据 |
+| [evals/](evals/) | 离线行为评测：审查门禁、台账聚合与文档契约场景（`run_evals.py` + `scenarios.json`） |
 | [skills/dev-orchestration/scripts/tasks.py](skills/dev-orchestration/scripts/tasks.py) | 确定性 `revision` 版本摘要计算与独立审查门禁校验 |
 | [skills/dev-orchestration/scripts/sessions.py](skills/dev-orchestration/scripts/sessions.py) | 跨平台编排子会话只读扫描与安全归档/清理 |
 | [skills/dev-orchestration/scripts/test_plan.py](skills/dev-orchestration/scripts/test_plan.py) · [test_tasks.py](skills/dev-orchestration/scripts/test_tasks.py) · [test_sessions.py](skills/dev-orchestration/scripts/test_sessions.py) · [test_avatar.py](skills/dev-orchestration/scripts/test_avatar.py) · [test_group_chat.py](skills/dev-orchestration/scripts/test_group_chat.py) | 离线自动化测试 |

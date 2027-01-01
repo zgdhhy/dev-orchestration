@@ -63,16 +63,24 @@ python3 -B "$SKILL_DIR/scripts/group_chat.py" decision \
 python3 -B "$SKILL_DIR/scripts/group_chat.py" export --format html --out ./group-archive.html
 python3 -B "$SKILL_DIR/scripts/group_chat.py" --markdown
 
-# 7. Disband group and print exact targeted cleanup commands
+# 7. Worker handoff artifact (survives context loss) and read it back before resuming via send
+python3 -B "$SKILL_DIR/scripts/group_chat.py" handoff --member w1 \
+  --done "完成验签模块" --next "补边界单测" --blockers "等待契约确认" \
+  --key-files "auth/callback.py" --tests "pytest -q (12 passed)"
+python3 -B "$SKILL_DIR/scripts/group_chat.py" handoff --member w1 --show
+
+# 8. Disband group and print exact targeted cleanup commands
 python3 -B "$SKILL_DIR/scripts/group_chat.py" disband --clear
 ```
+
+**Handoff artifacts** live out-of-tree under `<group_dir>/handoff/<member-id>.md`; they are written by workers at milestones (or via `--file -` from stdin) and read by the Coordinator before `send` recovery or worker swap. `group_chat.py stats` reports message counts, per-member counts, decision average resolution time, dispatch/worktree counts, and existing handoffs.
 
 ## `@` Mention Routing (Preemptive Interrupt), Coordinator CC & Decision Cards
 
 - **Preserve `@` mentions**: Never strip `@` prefixes (emails like `user@example.com` are untouched).
 - **Preemptive Interrupt Routing**: When Boss sends a message in the plugin with `@nickname` (or addresses Coordinator):
   1. Resolves the target's address from `dispatch_id` (`dispatch:...` / `run:...`), `session_id` (`orca_session_id:...`), `terminal_id` (`term_...`), or live Orca presence.
-  2. Delivers via `orca orchestration send --to <addr> --type handoff --priority urgent --interrupt` so the target interrupts immediately and replies in the group instead of waiting for the next turn (automatically falls back to queued `--priority urgent` if `--interrupt` is unsupported by the target).
+  2. Delivers via `orca orchestration send --to <addr> --type handoff --priority urgent --interrupt` so the target interrupts immediately and replies in the group instead of waiting for the next turn (automatically falls back to queued `--priority urgent` if `--interrupt` is unsupported by the target). **Interrupt throttling**: to avoid interrupt storms from rapid Boss messages, each member is interrupted at most twice per 8-second window; further messages within the window are coalesced into the urgent queue (no `--interrupt`) and the receipt notes `打断节流`.
   3. Automatically falls back to Coordinator when the target has exited or is unreachable, appending a visible `delivery.receipt` (`已插队直达` / `已通过编排队列直达`).
   4. **Coordinator CC**: Direct Boss `@` instructions are flagged as `directive` and CC'd to Coordinator so acceptance criteria and audits stay aligned.
 - **Idempotent Decision Cards**: Clicking an option resolves the decision once across Panel/Editor/Status Bar, syncs `orca orchestration gate-resolve` when `gate_id` is set, and notifies Coordinator.

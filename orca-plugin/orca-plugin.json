@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "dev-orchestration-group",
   "name": "Project Group Chat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Interactive continuous Project Group Chat for dev-orchestration with @Mention Routing, Decision Cards, live agent presence, and standalone export.",
   "author": {
     "name": "zgdhhy",

@@ -111,6 +111,27 @@ function resolveMemberAddress(target: GroupMember, state?: GroupStateSnapshot): 
   return null
 }
 
+// Preemptive interrupt throttling: rapid Boss messages coalesce into the urgent queue instead of
+// interrupting the same member repeatedly within a short window.
+const INTERRUPT_WINDOW_MS = 8_000
+const INTERRUPT_MAX_PER_WINDOW = 2
+const interruptHistory = new Map<string, number[]>()
+
+export function resetInterruptThrottle(): void {
+  interruptHistory.clear()
+}
+
+function interruptAllowed(key: string, now = Date.now()): boolean {
+  const stamps = (interruptHistory.get(key) || []).filter((t) => now - t < INTERRUPT_WINDOW_MS)
+  if (stamps.length >= INTERRUPT_MAX_PER_WINDOW) {
+    interruptHistory.set(key, stamps)
+    return false
+  }
+  stamps.push(now)
+  interruptHistory.set(key, stamps)
+  return true
+}
+
 async function deliverToMember(
   target: GroupMember,
   payloadText: string,
@@ -153,25 +174,31 @@ async function deliverToMember(
 
   // Boss @mention preemptive interrupt: pass `--interrupt` so Orca interrupts the target immediately
   // instead of waiting for the next turn; only retry without `--interrupt` if an older CLI rejects the flag.
+  // Throttled bursts fall through to the urgent queue so rapid Boss messages coalesce.
+  let throttled = false
   if (opts?.interrupt) {
-    const intRes = await deps.runOrcaCli([...baseArgs, '--interrupt'], cwd)
-    if (intRes.ok) {
-      return {
-        ok: true,
-        interrupted: true,
-        mode: 'orchestration',
-        status: 'delivered',
-        detail: `已插队直达 @${target.name}`,
+    if (!interruptAllowed(`${env}:${addr}`)) {
+      throttled = true
+    } else {
+      const intRes = await deps.runOrcaCli([...baseArgs, '--interrupt'], cwd)
+      if (intRes.ok) {
+        return {
+          ok: true,
+          interrupted: true,
+          mode: 'orchestration',
+          status: 'delivered',
+          detail: `已插队直达 @${target.name}`,
+        }
       }
-    }
-    const errText = `${intRes.stderr || ''} ${intRes.stdout || ''}`
-    if (!/unknown option|unrecognized|invalid option|unsupported.*interrupt|interrupt.*not supported/i.test(errText)) {
-      return {
-        ok: false,
-        interrupted: false,
-        mode: 'failed',
-        status: 'failed',
-        detail: `@${target.name} 编排队列投递失败`,
+      const errText = `${intRes.stderr || ''} ${intRes.stdout || ''}`
+      if (!/unknown option|unrecognized|invalid option|unsupported.*interrupt|interrupt.*not supported/i.test(errText)) {
+        return {
+          ok: false,
+          interrupted: false,
+          mode: 'failed',
+          status: 'failed',
+          detail: `@${target.name} 编排队列投递失败`,
+        }
       }
     }
   }
@@ -183,7 +210,7 @@ async function deliverToMember(
       interrupted: false,
       mode: 'orchestration',
       status: 'delivered',
-      detail: `已通过编排队列直达 @${target.name}`,
+      detail: throttled ? `已合并到编排队列 @${target.name}（打断节流）` : `已通过编排队列直达 @${target.name}`,
     }
   }
   return {

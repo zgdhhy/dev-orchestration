@@ -137,6 +137,9 @@ def review(spec, report):
     require(nonempty(reviewer) and reviewer == reviewer.strip() and reviewer not in developers,
             "Independent reviewer required")
     require(nonempty(spec["revision"]) and report["revision"] == spec["revision"], "Revision mismatch")
+    if "reviewer_session_id" in report:
+        require(nonempty(report["reviewer_session_id"]) and report["reviewer_session_id"] == report["reviewer_session_id"].strip(),
+                "Invalid reviewer_session_id")
     required = spec["required"]
     kind = spec.get("kind")
     core = {"Deliverable Review", "Requirement Verification"} if kind == "general" else {"Code Review", "Acceptance Testing"}
@@ -167,6 +170,9 @@ def review(spec, report):
     require(isinstance(report["findings"], list), "Missing findings list")
     for issue in report["findings"]:
         require(issue["severity"] in ("P0", "P1", "P2", "P3") and nonempty(issue["detail"]), "Invalid finding fields")
+        if issue["severity"] in ("P0", "P1"):
+            require(nonempty(issue.get("evidence")) and nonempty(issue.get("fix")),
+                    "Blocking P0/P1 findings require evidence and fix")
         failed |= issue["severity"] in ("P0", "P1")
     result = {"verdict": "fail" if failed else "unverified" if blocked else "pass"}
     if limitations:

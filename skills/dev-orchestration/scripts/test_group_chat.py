@@ -258,10 +258,14 @@ def test_stats_subcommand():
         assert stats_empty["group_id"] is None
         assert stats_empty["last_seq"] == 0
         assert stats_empty["messages"] == {"total": 0, "by_type": {"message": 0, "system": 0, "decision": 0}}
-        assert stats_empty["decisions"] == {"total": 0, "open": 0, "resolved": 0}
+        assert stats_empty["decisions"] == {"total": 0, "open": 0, "resolved": 0, "avg_resolution_seconds": None}
         assert stats_empty["top_mentions"] == []
         assert stats_empty["dispatches"] == []
         assert stats_empty["worktrees"] == []
+        assert stats_empty["by_member"] == {}
+        assert stats_empty["dispatches_count"] == 0
+        assert stats_empty["worktrees_count"] == 0
+        assert stats_empty["handoffs"] == []
         assert set(stats_empty["by_role"]) == {"boss", "coordinator", "advisor", "worker", "auditor", "unknown"}
         assert all(v == 0 for v in stats_empty["by_role"].values())
 
@@ -314,9 +318,39 @@ def test_stats_subcommand():
             {"id": "w1", "name": w1_name, "count": 2},
             {"id": "w2", "name": w2_name, "count": 1},
         ]
-        assert stats["decisions"] == {"total": 2, "open": 1, "resolved": 1}
+        assert stats["decisions"]["total"] == 2
+        assert stats["decisions"]["open"] == 1
+        assert stats["decisions"]["resolved"] == 1
+        assert isinstance(stats["decisions"]["avg_resolution_seconds"], (int, float))
+        assert stats["decisions"]["avg_resolution_seconds"] >= 0
+        assert stats["by_member"] == {"coord": 2, "w1": 1, "adv": 1, "aud": 1, "ghost": 1}
         assert stats["dispatches"] == []
         assert stats["worktrees"] == []
+        assert stats["dispatches_count"] == 0
+        assert stats["worktrees_count"] == 0
+        assert stats["handoffs"] == []
+
+        # Handoff artifacts: write fields, read back, reject unknown/invalid members.
+        hw = json.loads(run_gc(
+            "--cwd", str(repo), "handoff", "--member", "w1",
+            "--done", "完成接口", "--next", "补单测", "--blockers", "等待契约确认",
+            "--key-files", "app.py", "--tests", "pytest -q (12 passed)",
+            env=env,
+        ))
+        assert hw["ok"] is True and hw["bytes"] > 0
+        hw_path = Path(hw["path"])
+        assert hw_path.is_file() and hw_path.parent.name == "handoff"
+        shown = json.loads(run_gc("--cwd", str(repo), "handoff", "--member", "w1", "--show", env=env))
+        assert shown["ok"] is True
+        for needle in ("完成接口", "补单测", "等待契约确认", "app.py", "pytest -q (12 passed)"):
+            assert needle in shown["content"]
+        missing = json.loads(run_gc("--cwd", str(repo), "handoff", "--member", "w2", "--show", env=env, expect_code=2))
+        assert missing["error"] == "missing_handoff"
+        run_gc("--cwd", str(repo), "handoff", "--member", "ghost", "--done", "x", env=env, expect_code=1)
+        run_gc("--cwd", str(repo), "handoff", "--member", "../evil", "--done", "x", env=env, expect_code=1)
+        run_gc("--cwd", str(repo), "handoff", "--member", "w1", env=env, expect_code=1)
+        stats_h = json.loads(run_gc("--cwd", str(repo), "stats", env=env))
+        assert stats_h["handoffs"] == ["w1"]
 
         # --top limits the mention leaderboard.
         stats_top1 = json.loads(run_gc("--cwd", str(repo), "stats", "--top", "1", env=env))
@@ -338,7 +372,7 @@ def test_stats_subcommand():
         assert stats_reset["title"] == "重置后"
         assert stats_reset["active"] is True
         assert stats_reset["messages"]["total"] == 0
-        assert stats_reset["decisions"] == {"total": 0, "open": 0, "resolved": 0}
+        assert stats_reset["decisions"] == {"total": 0, "open": 0, "resolved": 0, "avg_resolution_seconds": None}
         assert stats_reset["top_mentions"] == []
 
         # Stats after disband (without --clear) keeps the disbanded stream.

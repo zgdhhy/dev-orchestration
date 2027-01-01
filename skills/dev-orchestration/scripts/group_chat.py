@@ -293,6 +293,7 @@ def _cmd_stats(args):
 
     by_type = {"message": 0, "system": 0, "decision": 0}
     by_role = {role: 0 for role in ("boss", "coordinator", "advisor", "worker", "auditor", "unknown")}
+    by_member = {}
     mention_counts = {}
     for msg in state["messages"]:
         mtype = msg.get("type")
@@ -301,6 +302,8 @@ def _cmd_stats(args):
         if mtype in ("message", "decision"):
             sender = members_by_id.get(msg.get("from"))
             by_role[sender["role"] if sender else "unknown"] += 1
+            sender_id = msg.get("from") or "unknown"
+            by_member[sender_id] = by_member.get(sender_id, 0) + 1
         for mid in (msg.get("mentions") or []):
             mention_counts[mid] = mention_counts.get(mid, 0) + 1
 
@@ -323,13 +326,18 @@ def _cmd_stats(args):
         "messages": {"total": len(state["messages"]), "by_type": by_type},
         "by_role": by_role,
         "top_mentions": top_mentions,
+        "by_member": by_member,
         "decisions": {
             "total": len(decisions),
             "open": sum(1 for d in decisions if d["status"] == "open"),
             "resolved": sum(1 for d in decisions if d["status"] == "resolved"),
+            "avg_resolution_seconds": _avg_resolution_seconds(decisions),
         },
         "dispatches": state["dispatches"],
+        "dispatches_count": len(state["dispatches"]),
         "worktrees": state["worktrees"],
+        "worktrees_count": len(state["worktrees"]),
+        "handoffs": sorted(_handoff_dir(group_dir).glob("*.md")) and [f.stem for f in sorted(_handoff_dir(group_dir).glob("*.md"))],
     })
     return 0
 
@@ -356,6 +364,65 @@ def _cmd_export(args):
         _print_json({"ok": True, "format": args.format, "path": str(out_path), "bytes": len(content.encode("utf-8"))})
     else:
         sys.stdout.write(content)
+    return 0
+
+
+def _handoff_dir(group_dir):
+    return Path(group_dir) / "handoff"
+
+
+def _avg_resolution_seconds(decisions):
+    deltas = []
+    for d in decisions:
+        if d.get("status") != "resolved":
+            continue
+        created = d.get("ts") or d.get("created_ts")
+        resolved = d.get("resolved_ts") or d.get("resolved_at")
+        if isinstance(created, (int, float)) and isinstance(resolved, (int, float)) and resolved >= created:
+            deltas.append(resolved - created)
+    if not deltas:
+        return None
+    # Event timestamps are epoch milliseconds.
+    return round(sum(deltas) / len(deltas) / 1000, 3)
+
+
+def _cmd_handoff(args):
+    group_dir = gs.resolve_group_dir(explicit_dir=args.dir, cwd=args.cwd)
+    state = gs.load_state(group_dir)
+    if not state["group_id"]:
+        raise ValueError(f"No initialized group found at {group_dir}.")
+    member = str(args.member or "").strip()
+    if not member or any(ch in member for ch in "/\\") or member in (".", ".."):
+        raise ValueError(f"Invalid member id '{args.member}'.")
+    if not any(m["id"] == member for m in state["members"]):
+        raise ValueError(f"Unknown member id '{member}'.")
+    path = _handoff_dir(group_dir) / f"{member}.md"
+    if args.show:
+        if not path.is_file():
+            _print_json({"ok": False, "error": "missing_handoff", "member": member, "path": str(path)})
+            return 2
+        _print_json({"ok": True, "member": member, "path": str(path), "content": path.read_text(encoding="utf-8")})
+        return 0
+    if args.file:
+        raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        content = raw.strip()
+    else:
+        sections = [
+            ("done", "已完成"),
+            ("next", "下一步"),
+            ("blockers", "阻塞/风险"),
+            ("key_files", "关键文件"),
+            ("tests", "测试命令与结果"),
+        ]
+        parts = [f"## {label}\n{getattr(args, attr).strip()}\n" for attr, label in sections if getattr(args, attr)]
+        content = "\n".join(parts).strip()
+    if not content:
+        raise ValueError("Provide handoff content via --done/--next/--blockers/--key-files/--tests or --file.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".md.tmp")
+    tmp.write_text(f"# Handoff · {member}\n\n{content}\n", encoding="utf-8")
+    os.replace(tmp, path)
+    _print_json({"ok": True, "member": member, "path": str(path), "bytes": len(content)})
     return 0
 
 
@@ -509,6 +576,16 @@ def build_parser():
     p_exp.add_argument("--format", choices=("html", "markdown"), default="html")
     p_exp.add_argument("--out", default="-", help="Output file path or '-' for stdout.")
 
+    p_handoff = sub.add_parser("handoff", help="Write or read a member's progress/handoff artifact (survives context loss).")
+    p_handoff.add_argument("--member", required=True, help="Member id that owns this handoff artifact.")
+    p_handoff.add_argument("--done", default=None, help="What is already complete.")
+    p_handoff.add_argument("--next", default=None, help="What comes next.")
+    p_handoff.add_argument("--blockers", default=None, help="Open blockers or risks.")
+    p_handoff.add_argument("--key-files", default=None, help="Key files or artifacts touched.")
+    p_handoff.add_argument("--tests", default=None, help="Test commands and their results.")
+    p_handoff.add_argument("--file", default=None, help="Read handoff Markdown from a file path or '-' for stdin.")
+    p_handoff.add_argument("--show", action="store_true", help="Print the stored handoff artifact instead of writing it.")
+
     p_brief = sub.add_parser("brief", help="Update the shared Task Brief (background/goal/scope/acceptance/phase/summary).")
     p_brief.add_argument("--title", default=None)
     p_brief.add_argument("--announcement-title", default=None)
@@ -551,6 +628,7 @@ def main(argv=None):
         "stats": _cmd_stats,
         "show": _cmd_show,
         "brief": _cmd_brief,
+        "handoff": _cmd_handoff,
         "rename": _cmd_rename,
         "export": _cmd_export,
         "disband": _cmd_disband,
