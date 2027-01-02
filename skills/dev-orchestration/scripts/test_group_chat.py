@@ -427,8 +427,13 @@ def test_stability_guards():
         lock_path = filelock.group_lock_path(gdir)
         assert lock_path.name.startswith("dev-orchestration-group-")
         lock_path.write_text(json.dumps({"pid": 999999999, "ts": 0, "token": "dead"}), encoding="utf-8")
-        run_gc("--cwd", str(repo), "say", "锁恢复后写入", "--from", "w1", env=env)
-        assert not lock_path.exists()
+        if filelock.uses_flock():
+            with filelock._group_lockfile(gdir):
+                assert lock_path.exists()
+            assert not lock_path.exists()
+        else:
+            run_gc("--cwd", str(repo), "say", "锁恢复后写入", "--from", "w1", env=env)
+            assert not lock_path.exists()
 
         # A live lock is respected (fail-closed) while held by the current process.
         with filelock.group_lock(gdir):

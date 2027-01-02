@@ -1,5 +1,6 @@
 """Cross-platform exclusive locking helper (POSIX fcntl + Windows msvcrt) without polluting data dirs."""
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -101,24 +102,38 @@ def _lock_is_stale(lock_path, now_ms):
     return isinstance(pid, int) and not _pid_alive(pid)
 
 
-@contextmanager
-def group_lock(target_dir):
-    """Group stream lock shared by group_chat.py, the Orca plugin and the MCP server.
+def uses_flock():
+    return fcntl is not None and os.path.exists("/usr/bin/flock")
 
-    Linux with /usr/bin/flock: flock(2) on the group directory (matches the Node flock binary).
-    macOS / Windows: exclusive lock file in the system temp dir with stale-lock recovery.
-    """
-    path = Path(target_dir).resolve()
-    if fcntl is not None and os.path.exists("/usr/bin/flock"):
-        fd = os.open(path, os.O_RDONLY)
+
+@contextmanager
+def _group_flock(path):
+    fd = os.open(path, os.O_RDONLY)
+    deadline = time.monotonic() + GROUP_LOCK_TIMEOUT_MS / 1000
+    acquired = False
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Timed out acquiring group lock {path} (fail-closed)") from exc
+                time.sleep(0.01)
+        yield
+    finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
+            if acquired:
+                fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
-        return
 
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+@contextmanager
+def _group_lockfile(path):
     lock_file = group_lock_path(path)
     token = secrets.token_hex(8)
     deadline = time.monotonic() + GROUP_LOCK_TIMEOUT_MS / 1000
@@ -151,3 +166,20 @@ def group_lock(target_dir):
                 lock_file.unlink()
         except (OSError, ValueError):
             pass
+
+
+@contextmanager
+def group_lock(target_dir):
+    """Group stream lock shared by group_chat.py, the Orca plugin and the MCP server.
+
+    Linux with /usr/bin/flock: flock(2) on the group directory (matches the Node flock binary).
+    macOS / Windows: exclusive lock file in the system temp dir with stale-lock recovery.
+    """
+    path = Path(target_dir).resolve()
+    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if uses_flock():
+        with _group_flock(path):
+            yield
+        return
+    with _group_lockfile(path):
+        yield
